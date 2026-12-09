@@ -117,7 +117,7 @@ fn kind_of(id: &str) -> (Kind, String) {
     }
     let parts: Vec<&str> = id.split(':').collect();
     let (kind, name) = if parts.first().is_some_and(|v| v.eq_ignore_ascii_case("hsc")) {
-        (Kind::Headset, headset_name(id).unwrap_or_else(|| "Headset".into()))
+        (Kind::Headset, headset_name(id).unwrap_or_else(|| t!("Наушники", "Headset", ja: "ヘッドセット", pt: "Fones", zh: "耳机").into()))
     } else if parts.len() >= 3 {
         let (vid, pid) = (parts[1], parts[2]);
         match pnp_info(vid, pid) {

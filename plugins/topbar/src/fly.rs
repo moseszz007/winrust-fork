@@ -512,8 +512,8 @@ unsafe fn on_files(hw: HWND, hd: HDROP) {
     DragFinish(hd);
     note(&match added.len() {
         0 => t!("Уже в Пуске", "Already in Start", ja: "すでにスタートにあります", pt: "Já está no Iniciar", zh: "已在开始菜单中").to_string(),
-        1 => format!("Added to Start: {}", added[0]),
-        n => format!("Added {n} items to Start"),
+        1 => tf!("Добавлено в Пуск: {}", "Added to Start: {}", ja: "スタートに追加: {}", pt: "Adicionado ao Iniciar: {}", zh: "已添加到开始菜单：{}", added[0]),
+        n => tf!("Добавлено в Пуск: {} шт.", "Added {} items to Start", ja: "スタートに {} 件追加", pt: "{} itens adicionados ao Iniciar", zh: "已添加 {} 项到开始菜单", n),
     });
     KillTimer(hw, 6);
     InvalidateRect(hw, null(), 0);

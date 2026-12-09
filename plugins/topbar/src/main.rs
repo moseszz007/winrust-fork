@@ -582,13 +582,13 @@ unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 /// Tooltip text of a bar element ("" = none).
 unsafe fn tip_text(h: i32) -> String {
     match h {
-        SEARCH => "Search".into(),
+        SEARCH => t!("Поиск", "Search", ja: "検索", pt: "Pesquisar", zh: "搜索").into(),
         TASKVIEW => t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas").into(),
         POW_R => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启").into(),
         POW_S => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机").into(),
         KEYB => t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘").into(),
-        0 => "Start".into(),
-        TAPP => "Hidden icons".into(),
+        0 => t!("Пуск", "Start", ja: "スタート", pt: "Iniciar", zh: "开始").into(),
+        TAPP => t!("Скрытые значки", "Hidden icons", ja: "非表示のアイコン", pt: "Ícones ocultos", zh: "隐藏的图标").into(),
         GEAR => t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置").into(),
         SHOWDESK => t!("Показать рабочий стол", "Show desktop", ja: "デスクトップを表示", pt: "Mostrar a área de trabalho", zh: "显示桌面").into(),
         CLOCK => {
@@ -609,7 +609,13 @@ unsafe fn tip_text(h: i32) -> String {
         },
         VOL_I => vol_tip(),
         BAT_I => match BAT.get() {
-            (p, ac) if p >= 0 => format!("Battery {p}%{}", if ac { " · plugged in" } else { "" }),
+            (p, ac) if p >= 0 => {
+                if ac {
+                    tf!("Батарея {p}% · подключено к сети", "Battery {p}% · plugged in", ja: "バッテリー {p}% · 電源に接続", pt: "Bateria {p}% · na tomada", zh: "电池 {p}% · 已接通电源")
+                } else {
+                    tf!("Батарея {p}%", "Battery {p}%", ja: "バッテリー {p}%", pt: "Bateria {p}%", zh: "电池 {p}%")
+                }
+            }
             _ => String::new(),
         },
         t if t > TAPP && t < TAPP + 100 => bar_idx().get((t - TAPP - 1) as usize).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|i| i.tip.clone()))).unwrap_or_default(),
@@ -3756,9 +3762,9 @@ unsafe fn on_drop(hwnd: HWND, hd: HDROP) {
             fly::toggle(fly::Kind::Start);
         }
         fly::note(&match added.len() {
-            0 => "Already in Start".to_string(),
-            1 => format!("Added to Start: {}", name(added[0])),
-            n => format!("Added {n} items to Start"),
+            0 => t!("Уже в Пуске", "Already in Start", ja: "すでにスタートにあります", pt: "Já está no Iniciar", zh: "已在开始菜单中").to_string(),
+            1 => tf!("Добавлено в Пуск: {}", "Added to Start: {}", ja: "スタートに追加: {}", pt: "Adicionado ao Iniciar: {}", zh: "已添加到开始菜单：{}", name(added[0])),
+            n => tf!("Добавлено в Пуск: {} шт.", "Added {} items to Start", ja: "スタートに {} 件追加", pt: "{} itens adicionados ao Iniciar", zh: "已添加 {} 项到开始菜单", n),
         });
     } else {
         files.iter().for_each(|f| pin_exe(f, ""));

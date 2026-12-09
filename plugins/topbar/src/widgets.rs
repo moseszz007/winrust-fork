@@ -30,13 +30,13 @@ fn own() -> Vec<String> {
         let n = |f: &FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
         let now = (n(&t[0]), n(&t[1]) + n(&t[2])); // kernel time includes the idle time
         let was = std::mem::replace(&mut *TIMES.lock().unwrap(), now);
-        v.push(format!("CPU {}%", busy(was, now)));
+        v.push(tf!("ЦП {}%", "CPU {}%", ja: "CPU {}%", pt: "CPU {}%", zh: "CPU {}%", busy(was, now)));
     }
     if crate::opt(Opt::MemWidget) != 0 {
         let mut m: MEMORYSTATUSEX = unsafe { zeroed() };
         m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
         unsafe { GlobalMemoryStatusEx(&mut m) };
-        v.push(format!("RAM {}%", m.dwMemoryLoad));
+        v.push(tf!("ОЗУ {}%", "RAM {}%", ja: "メモリ {}%", pt: "RAM {}%", zh: "内存 {}%", m.dwMemoryLoad));
     }
     v
 }

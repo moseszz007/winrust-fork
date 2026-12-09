@@ -4084,7 +4084,8 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
-        WIFI_I => fly::toggle_click(if left { fly::Kind::Quick } else { fly::Kind::Wifi }), // right click: the network list
+        // left: Quick Settings; without a Wi-Fi card the network icon leads straight to the cable's details. Right: the list.
+        WIFI_I => fly::toggle_click(if left && crate::status::wifi_adapter() { fly::Kind::Quick } else { fly::Kind::Wifi }),
         WL_I => fly::toggle_click(fly::Kind::Batteries),
         VOL_I | BAT_I => fly::toggle_click(fly::Kind::Quick),
         CLOCK if left => fly::toggle_click(fly::Kind::Cal),

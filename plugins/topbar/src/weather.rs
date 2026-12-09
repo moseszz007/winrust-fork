@@ -1,6 +1,7 @@
 //! The weather chip on the bar: the current temperature and a small sky drawn by hand (the icon fonts have no complete
-//! weather set). The place comes from %ProgramData%\WinRust\weather.txt ("lat lon"), else from one IP lookup that is
-//! saved there; the forecast is Open-Meteo, fetched at start and every 30 minutes. Nothing else leaves the machine.
+//! weather set). The forecast is Open-Meteo; the place comes from %ProgramData%\WinRust\weather.txt — two coordinates, or
+//! a city name resolved through Open-Meteo's geocoding. Without that file it is found once by IP and saved there as
+//! coordinates, because Open-Meteo has no IP lookup. Nothing else leaves the machine.
 use super::*;
 
 static TEMP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN); // °C; MIN = not fetched yet
@@ -55,13 +56,21 @@ fn place_file() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("ProgramData")?).join(r"WinRust\weather.txt"))
 }
 
-/// Coordinates from the settings file, else from one IP lookup (saved to the file so it is asked once).
+/// Coordinates from the settings file, else from one IP lookup (saved to the file so it is asked once). The file may
+/// hold two numbers, or a city name that Open-Meteo's geocoder resolves.
 fn place() -> Option<(f64, f64)> {
-    if let Some(p) = place_file() {
-        if let Ok(s) = std::fs::read_to_string(&p) {
+    let file = place_file();
+    if let Some(p) = &file {
+        if let Ok(s) = std::fs::read_to_string(p) {
             let n: Vec<f64> = s.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|x| x.parse().ok()).collect();
             if n.len() >= 2 {
                 return Some((n[0], n[1]));
+            }
+            let city = s.trim();
+            if !city.is_empty() {
+                if let Some((lat, lon)) = geocode(city) {
+                    return Some((lat, lon));
+                }
             }
         }
     }
@@ -87,13 +96,31 @@ fn place() -> Option<(f64, f64)> {
         }
     }
     let (lat, lon) = found?;
-    if let Some(p) = place_file() {
+    if let Some(p) = &file {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
         let _ = std::fs::write(p, format!("{lat} {lon}"));
     }
     Some((lat, lon))
+}
+
+/// A city name through Open-Meteo's geocoding API.
+fn geocode(city: &str) -> Option<(f64, f64)> {
+    let s = curl(&format!("https://geocoding-api.open-meteo.com/v1/search?name={}&count=1&language=ru&format=json", encode(city)))?;
+    num(&s, "latitude").zip(num(&s, "longitude"))
+}
+
+/// Percent-encoding for a query value (city names are UTF-8, often Cyrillic).
+fn encode(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(*b as char),
+            _ => o.push_str(&format!("%{b:02X}")),
+        }
+    }
+    o
 }
 
 fn fetch() {
@@ -113,6 +140,28 @@ fn fetch() {
 pub(crate) unsafe fn open_app() {
     if !activate_app("Microsoft.BingWeather_8wekyb3d8bbwe!App") {
         open(&wide("https://www.msn.com/ru-ru/weather"));
+    }
+}
+
+/// The chip's tooltip: the sky in words and the temperature.
+pub(crate) fn tooltip() -> String {
+    match value() {
+        Some((t, c)) => format!("{} · {t}°", condition(c)),
+        None => t!("Погода", "Weather", ja: "天気", pt: "Clima", zh: "天气").to_string(),
+    }
+}
+
+fn condition(code: i32) -> &'static str {
+    match code {
+        0 | 1 => t!("Ясно", "Clear", ja: "晴れ", pt: "Céu limpo", zh: "晴"),
+        2 => t!("Малооблачно", "Partly cloudy", ja: "晴れ時々曇り", pt: "Parcialmente nublado", zh: "少云"),
+        3 => t!("Облачно", "Cloudy", ja: "曇り", pt: "Nublado", zh: "多云"),
+        45 | 48 => t!("Туман", "Fog", ja: "霧", pt: "Neblina", zh: "雾"),
+        51..=57 => t!("Морось", "Drizzle", ja: "霧雨", pt: "Garoa", zh: "毛毛雨"),
+        61..=67 | 80..=82 => t!("Дождь", "Rain", ja: "雨", pt: "Chuva", zh: "雨"),
+        71..=77 | 85..=86 => t!("Снег", "Snow", ja: "雪", pt: "Neve", zh: "雪"),
+        95..=99 => t!("Гроза", "Thunderstorm", ja: "雷雨", pt: "Trovoada", zh: "雷暴"),
+        _ => t!("Погода", "Weather", ja: "天気", pt: "Clima", zh: "天气"),
     }
 }
 

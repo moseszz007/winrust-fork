@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-launcher"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",
@@ -463,6 +463,12 @@ dependencies = [
  "windows-sys",
  "winrust-common",
 ]
+
+[[package]]
+name = "pollster"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
 
 [[package]]
 name = "ppmd-rust"
@@ -782,6 +788,7 @@ name = "topbar"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "pollster",
  "windows",
  "windows-sys",
  "winrust-common",

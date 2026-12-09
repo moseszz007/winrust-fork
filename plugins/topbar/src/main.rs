@@ -32,6 +32,7 @@ mod lang;
 mod settings;
 mod second; // a bar on every other monitor
 mod notif; // notifications under the calendar
+mod badges; // circles with the unread count on app buttons
 mod thumbs;
 mod wmi;
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
@@ -183,6 +184,7 @@ struct Btn {
     pin: Option<usize>,
     wins: Vec<HWND>,
     icon: HICON, // the window's icon for unpinned buttons, looked up on refresh, not every animation frame
+    aumid: String, // lower-case AppUserModelID: what the notification counters are matched by, "" if none
     mon: isize, // the other monitor whose bar alone shows it; 0 = primary
 }
 
@@ -213,8 +215,8 @@ fn appdata_file(name: &str) -> PathBuf {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion }
-pub(crate) const OPTS: [(Opt, &str); 17] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoBadges }
+pub(crate) const OPTS: [(Opt, &str); 18] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -232,10 +234,11 @@ pub(crate) const OPTS: [(Opt, &str); 17] = [
     (Opt::ClickPreview, "topbar-click-preview.txt"),
     (Opt::OwnMonitor, "topbar-own-monitor.txt"),
     (Opt::PrtScRegion, "topbar-prtsc-region.txt"),
+    (Opt::NoBadges, "topbar-no-badges.txt"),
 ];
-static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; 17]> = std::sync::OnceLock::new();
+static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; 18]> = std::sync::OnceLock::new();
 
-fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; 17] {
+fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; 18] {
     OPT_VALS.get_or_init(|| OPTS.map(|(_, f)| std::fs::read_to_string(appdata_file(f)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).into()))
 }
 
@@ -1172,6 +1175,10 @@ unsafe fn lnk_target(lnk: &[u16]) -> String {
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
+    let ic = msix_exe_icon(target);
+    if !ic.is_null() {
+        return ic;
+    }
     let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), icon_px());
     if !ic.is_null() {
         return ic;
@@ -1186,6 +1193,15 @@ unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
         icon = sfi.hIcon;
     }
     icon
+}
+
+/// Icon of a Store (MSIX) app's exe, from its app id: the exe itself (WhatsApp.Root.exe) may embed none and the shell then
+/// gives a blank one. Null if `exe` is not inside a package folder or no app id matches.
+unsafe fn msix_exe_icon(exe: &str) -> HICON {
+    let Some((family, _)) = msix_family(exe) else { return null_mut() };
+    let prefix = format!("{family}!");
+    let Some(id) = fly::apps_folder().into_iter().map(|a| a.1).find(|id| id.to_lowercase().starts_with(&prefix)) else { return null_mut() };
+    item_icon(&format!(r"shell:AppsFolder\{id}"), icon_px())
 }
 
 /// Size app icons are drawn at. Icons are loaded at exactly this size:
@@ -1254,7 +1270,10 @@ unsafe fn win_icon(w: HWND) -> HICON {
         }
         return own(w);
     }
-    let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(exe.clone()).or_insert_with(|| item_icon(&exe, icon_px())));
+    let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(exe.clone()).or_insert_with(|| {
+        let ic = msix_exe_icon(&exe);
+        if ic.is_null() { item_icon(&exe, icon_px()) } else { ic }
+    }));
     if ic.is_null() { own(w) } else { ic }
 }
 
@@ -1534,8 +1553,8 @@ thread_local! {
 fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
-    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), mon: 0 }];
-    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), mon: 0 })));
+    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), aumid: String::new(), mon: 0 }];
+    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), aumid: pins[i].aumid.clone(), mon: 0 })));
     let mut loose: Vec<HWND> = Vec::new();
     let explorer = file_explorer_exe();
     let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
@@ -1571,7 +1590,8 @@ fn refresh_buttons() {
             match same {
                 Some(i) => btns[i].wins.push(w),
                 None => {
-                    btns.push(Btn { pin: None, wins: vec![w], icon: unsafe { win_meta(w).1 }, mon: 0 });
+                    let (id, icon) = unsafe { win_meta(w) };
+                    btns.push(Btn { pin: None, wins: vec![w], icon, aumid: id, mon: 0 });
                     keys.push(key);
                 }
             }
@@ -1589,6 +1609,12 @@ fn refresh_buttons() {
         let main = unsafe { MonitorFromWindow(BAR.load(Relaxed) as HWND, MONITOR_DEFAULTTOPRIMARY) } as isize;
         (btns, primary) = by_monitor(btns, main, of);
     }
+    // a pin without its own AppUserModelID still gets notification counters from a running window of it
+    for b in btns.iter_mut().filter(|b| b.aumid.is_empty()) {
+        if let Some(&w) = b.wins.first() {
+            b.aumid = unsafe { win_meta(w) }.0;
+        }
+    }
     PRIMARY_N.set(primary);
     BTNS.set(btns);
 }
@@ -1605,7 +1631,7 @@ fn by_monitor(btns: Vec<Btn>, main: isize, of: impl Fn(HWND) -> isize) -> (Vec<B
             let wins: Vec<HWND> = b.wins.iter().copied().filter(|&w| of(w) == m).collect();
             // secondary bars draw Start and idle pins from the primary entries
             if !wins.is_empty() || (m == main && (i == 0 || b.pin.is_some())) {
-                out.push(Btn { pin: b.pin, wins, icon: b.icon, mon: if m == main { 0 } else { m } });
+                out.push(Btn { pin: b.pin, wins, icon: b.icon, aumid: b.aumid.clone(), mon: if m == main { 0 } else { m } });
             }
         }
         if m == main {
@@ -2556,7 +2582,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             if i == 0 {
                 let t = ((icon_sc(8) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
                 let g = sc(1).max(1);
-                let tint = [mix(pal().accent, pal().text, 0.35), mix(pal().accent, pal().text, 0.15), mix(pal().accent, pal().text, 0.15), pal().accent];
+                let tint = start_tint(pal().accent, pal().text);
                 for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
                     let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
                     fill(dc, RECT { left: px, top: py, right: px + t, bottom: py + t }, tint[k], sc(3));
@@ -2721,6 +2747,23 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
     fonts
 }
 
+/// Repaints the bar (an unread counter changed).
+pub(crate) fn invalidate_bar() {
+    let h = BAR.load(Relaxed) as HWND;
+    if !h.is_null() {
+        unsafe { InvalidateRect(h, null(), 0) };
+    }
+}
+
+/// The four tiles of the Start logo: the Windows 11 blue by default, the Windows 10 four colours, or the theme's accent.
+fn start_tint(accent: u32, text: u32) -> [u32; 4] {
+    match i18n::style::start_icon() {
+        1 => [rgb(242, 80, 34), rgb(127, 186, 0), rgb(0, 164, 239), rgb(255, 185, 0)],
+        2 => [mix(accent, text, 0.35), mix(accent, text, 0.15), mix(accent, text, 0.15), accent],
+        _ => [rgb(0, 120, 212); 4],
+    }
+}
+
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
@@ -2770,7 +2813,7 @@ unsafe fn paint(hwnd: HWND) {
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
                 let t = ((icon_sc(8) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
                 let (g, cx) = (sc(1).max(1), (r.left + r.right) / 2);
-                let tint = [mix(pal().accent, pal().text, 0.35), mix(pal().accent, pal().text, 0.15), mix(pal().accent, pal().text, 0.15), pal().accent];
+                let tint = start_tint(pal().accent, pal().text);
                 for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
                     let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
                     fill(dc, RECT { left: px, top: py, right: px + t, bottom: py + t }, tint[k], sc(3));
@@ -2787,6 +2830,16 @@ unsafe fn paint(hwnd: HWND) {
             let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
             if !ic.is_null() {
                 DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+            }
+            if let Some(n) = badges::count(&b.aumid) {
+                // the red circle with the number of unread notifications, top right of the icon
+                let d = sc(14).min(l.bw - sc(2));
+                let br = RECT { left: x + l.bw - d - sc(1), top: top + sc(1), right: x + l.bw - sc(1), bottom: top + sc(1) + d };
+                fill(dc, br, rgb(196, 43, 28), d);
+                SelectObject(dc, f_small);
+                let t = if n > 99 { "99".to_string() } else { n.to_string() };
+                text(dc, &t, br, rgb(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                SelectObject(dc, f_txt);
             }
             if !b.wins.is_empty() {
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
@@ -4023,6 +4076,7 @@ fn main() {
             return; // already running
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        badges::start();
         // Without explorer nobody hides minimized windows: they sit as small caption stubs at the bottom left of the screen.
         // ARW_HIDE moves them off screen (this session only: fWinIni 0 does not touch the saved setting).
         let mut mm: MINIMIZEDMETRICS = zeroed();
@@ -4390,7 +4444,7 @@ mod monitor_tests {
     #[test]
     fn each_bar_gets_its_own_windows() {
         let h = |n: usize| n as HWND;
-        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), mon: 0 };
+        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), aumid: String::new(), mon: 0 };
         // window numbers double as their monitor: 1 = primary, 2 = the other one
         let (out, primary) = by_monitor(vec![b(None, vec![]), b(Some(0), vec![h(2)]), b(None, vec![h(1), h(2)])], 1, |w| w as isize);
         let got: Vec<(isize, usize)> = out.iter().map(|b| (b.mon, b.wins.len())).collect();

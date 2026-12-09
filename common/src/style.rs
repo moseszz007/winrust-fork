@@ -720,6 +720,34 @@ pub fn set_icon_size(v: u8) {
     }
 }
 
+fn start_icon_file() -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("start-icon.txt"))
+}
+
+static START_ICON: AtomicU8 = AtomicU8::new(0);
+static START_ICON_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Start button logo: 0 = Windows 11 (blue), 1 = Windows 10 (four colours), 2 = the theme's accent. Re-read once a second.
+pub fn start_icon() -> u8 {
+    if now_ms().saturating_sub(START_ICON_AT.load(Relaxed)) > 1000 {
+        let v = start_icon_file().and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 2).unwrap_or(0);
+        START_ICON.store(v, Relaxed);
+        START_ICON_AT.store(now_ms(), Relaxed);
+    }
+    START_ICON.load(Relaxed)
+}
+
+pub fn set_start_icon(v: u8) {
+    let v = v.min(2);
+    START_ICON.store(v, Relaxed);
+    START_ICON_AT.store(now_ms(), Relaxed);
+    if let Some(f) = start_icon_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(f, v.to_string());
+    }
+}
+
 fn mon_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("alttab-monitor.txt"))
 }

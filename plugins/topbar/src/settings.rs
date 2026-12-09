@@ -286,6 +286,10 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     st::set_start_left(on);
                     relook(true);
                 }),
+                choice(t!("Иконка Пуска", "Start icon", ja: "スタートのアイコン", pt: "Ícone do Iniciar", zh: "开始图标"), &[(0u8, "Windows 11".to_string()), (1, "Windows 10".to_string()), (2, t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题").to_string())], st::start_icon(), |v| {
+                    st::set_start_icon(v);
+                    relook(false);
+                }),
                 toggle(t!("Пуск перед поиском и задачами", "Start before Search and Task View", ja: "スタートを検索とタスク ビューの前に", pt: "Iniciar antes da Pesquisa e da Visão de Tarefas", zh: "开始按钮在搜索和任务视图之前"), crate::opt(Opt::StartFirst) != 0, tb(|| flip(Opt::StartFirst))),
                 head(t!("Какие видны", "Which are shown", ja: "表示するボタン", pt: "Quais aparecem", zh: "显示哪些")),
                 toggle(t!("Поиск", "Search", ja: "検索", pt: "Pesquisa", zh: "搜索"), crate::opt(Opt::NoSearch) == 0, tb(|| flip(Opt::NoSearch))),
@@ -327,6 +331,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             toggle(t!("Крупные карточки Alt+Tab", "Large Alt+Tab cards", ja: "Alt+Tab のカードを大きく", pt: "Cartões grandes no Alt+Tab", zh: "Alt+Tab 大卡片"), crate::opt(Opt::BigAltTab) != 0, || flip(Opt::BigAltTab)),
             toggle(t!("Alt+Tab: выбор окна мышью при наведении", "Alt+Tab: hovering picks a window", ja: "Alt+Tab: ポインターを重ねて選択", pt: "Alt+Tab: passar o mouse seleciona", zh: "Alt+Tab：鼠标悬停即选中"), crate::opt(Opt::NoAltHover) == 0, || flip(Opt::NoAltHover)),
             head(t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知")),
+            toggle(t!("Кружки с числом уведомлений на кнопках", "Notification counters on app buttons", ja: "ボタンの未読件数バッジ", pt: "Contadores de notificações nos botões", zh: "按钮上的未读通知计数"), crate::opt(Opt::NoBadges) == 0, || flip(Opt::NoBadges)),
             toggle(t!("Всплывают у часов (без Проводника)", "Pop up by the clock (without Explorer)", ja: "時計のそばに表示 (エクスプローラーなし)", pt: "Aparecem perto do relógio (sem o Explorer)", zh: "在时钟旁弹出（无资源管理器时）"), crate::opt(Opt::NoToasts) == 0, || flip(Opt::NoToasts)),
         ],
         5 => {

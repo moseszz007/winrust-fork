@@ -272,8 +272,8 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 
 /// In the order of `ALL`. Neutral, low-contrast surfaces and one restrained accent (the look of macOS / modern fintech apps).
 pub const PALS: [Pal; 8] = [
-    // normal: graphite with the Apple system blue
-    Pal { bg: rgb(22, 22, 24), line: rgb(46, 46, 50), hover: rgb(36, 36, 40), active: rgb(44, 44, 49), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(142, 142, 147) },
+    // normal: Windows 11 graphite and the system accent
+    Pal { bg: rgb(32, 32, 32), line: rgb(47, 47, 47), hover: rgb(42, 42, 42), active: rgb(51, 51, 51), accent: rgb(0, 120, 212), text: rgb(255, 255, 255), dim: rgb(160, 160, 160) },
     // terminal: green on black
     Pal { bg: rgb(8, 11, 9), line: rgb(30, 48, 35), hover: rgb(16, 28, 20), active: rgb(22, 38, 27), accent: rgb(74, 222, 128), text: rgb(204, 232, 212), dim: rgb(98, 132, 108) },
     // dock: midnight ink with indigo
@@ -295,8 +295,44 @@ pub const GOOD: u32 = rgb(48, 209, 88);
 pub const WARN: u32 = rgb(255, 214, 10);
 pub const BAD: u32 = rgb(255, 69, 58);
 
+/// The Windows accent colour (DWM ColorizationColor), cached for a few seconds.
+fn system_accent() -> Option<u32> {
+    static C: std::sync::Mutex<(u64, Option<u32>)> = std::sync::Mutex::new((0, None));
+    let now = now_ms();
+    let mut c = C.lock().unwrap();
+    if now.saturating_sub(c.0) < 5000 {
+        return c.1;
+    }
+    let v = unsafe {
+        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let key: Vec<u16> = "Software\\Microsoft\\Windows\\DWM".encode_utf16().chain([0]).collect();
+        let name: Vec<u16> = "ColorizationColor".encode_utf16().chain([0]).collect();
+        let (mut val, mut sz) = (0u32, 4u32);
+        let rc = RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut val as *mut _ as *mut std::ffi::c_void, &mut sz);
+        (rc == 0).then(|| ((val >> 16) & 0xFF) << 16 | ((val >> 8) & 0xFF) << 8 | (val & 0xFF))
+    };
+    *c = (now, v);
+    v
+}
+
+/// The normal style in the Windows 11 colours: graphite, and the accent the user picked in Settings.
+fn normal_pal() -> &'static Pal {
+    let accent = system_accent().unwrap_or(PALS[0].accent);
+    static CACHE: std::sync::Mutex<Option<(u32, &'static Pal)>> = std::sync::Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((a, p)) = *c {
+        if a == accent {
+            return p;
+        }
+    }
+    let base = PALS[0];
+    let p: &'static Pal = Box::leak(Box::new(Pal { bg: base.bg, line: base.line, hover: base.hover, active: base.active, accent, text: base.text, dim: base.dim }));
+    *c = Some((accent, p));
+    p
+}
+
 pub fn pal() -> &'static Pal {
-    let base = &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)];
+    let base = if style() == Style::Normal { normal_pal() } else { &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)] };
     let Some(o) = custom_colors() else { return base };
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
     static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
@@ -310,8 +346,6 @@ pub fn pal() -> &'static Pal {
     p
 }
 
-/// The style's palette with the user's colours on top. Lines, hover and pressed colours that were not set follow the
-/// background and text colours, so changing just the background still gives a consistent bar.
 fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
     let get = |i: usize, d: u32| if o[i] == u32::MAX { d } else { o[i] };
     let bg = get(0, base.bg);
@@ -584,14 +618,29 @@ fn font_file(name: &str) -> bool {
 
 /// The proportional UI font: Windows 11's Segoe UI Variable where it is installed, else Segoe UI.
 pub fn sans_face() -> &'static str {
-    static F: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
-    F.get_or_init(|| if font_file("SegUIVar.ttf") { "Segoe UI Variable Text" } else { "Segoe UI" })
+    static F: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    F.get_or_init(|| unsafe {
+        // the font Windows itself uses for UI text; Segoe UI on the machines we have seen, but an accessibility or OEM
+        // setting may name another one
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS};
+        let mut n: NONCLIENTMETRICSW = std::mem::zeroed();
+        n.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+        if SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, n.cbSize, &mut n as *mut _ as *mut _, 0) != 0 {
+            let face = &n.lfMessageFont.lfFaceName;
+            let len = face.iter().position(|&c| c == 0).unwrap_or(face.len());
+            let s = String::from_utf16_lossy(&face[..len]);
+            if !s.is_empty() {
+                return s;
+            }
+        }
+        "Segoe UI".into()
+    })
+    .as_str()
 }
 
-/// Segoe UI Variable Small: the small text of the taskbar and menus in Windows 11.
+/// Segoe UI Variable Small: kept for callers that ask for the small face; the system message font may not have one.
 pub fn small_face() -> &'static str {
-    static F: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
-    F.get_or_init(|| if font_file("SegUIVar.ttf") { "Segoe UI Variable Small" } else { "Segoe UI" })
+    sans_face()
 }
 
 /// The UI font of the current style.

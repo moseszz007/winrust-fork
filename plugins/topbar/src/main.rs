@@ -34,6 +34,7 @@ mod second; // a bar on every other monitor
 mod notif; // notifications under the calendar
 mod badges; // circles with the unread count on app buttons
 mod audio; // playback devices for the Quick Settings panel
+mod sysicons; // the user's own small icons beside the clock
 mod wireless; // battery chips of BatteryHub's devices
 mod thumbs;
 mod wmi;
@@ -137,6 +138,8 @@ const CLOCK: i32 = -4;
 const LANG: i32 = -6;
 const WIFI_I: i32 = -7;
 const WL_I: i32 = -20; // the wireless devices' battery chips
+const SYSICON_BASE: i32 = 7000; // the user's system icons: base + index
+const SYSICON_PLUS: i32 = 7900; // the + button that adds one
 const VOL_I: i32 = -8;
 const BAT_I: i32 = -9;
 const TAPP: i32 = -1000;
@@ -340,7 +343,7 @@ fn bar_h() -> i32 {
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 fn sys_w() -> i32 {
-    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 }) + wl_len()
+    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 }) + wl_len() + if vert() { 0 } else { sysicons::width() }
 }
 
 /// The battery chips: a row on the horizontal bar, a column on a side bar.
@@ -597,6 +600,8 @@ unsafe fn tip_text(h: i32) -> String {
             String::from_utf16_lossy(&b[..n])
         }
         LANG => tf!("Язык ввода: {}", "Input language: {}", ja: "入力言語: {}", pt: "Idioma de entrada: {}", zh: "输入语言：{}", layout_names(layouts().1).0),
+        k if k >= SYSICON_BASE && k < SYSICON_PLUS => sysicons::label((k - SYSICON_BASE) as usize),
+        SYSICON_PLUS => t!("Добавить системную иконку", "Add a system icon", ja: "システム アイコンを追加", pt: "Adicionar um ícone do sistema", zh: "添加系统图标").into(),
         WL_I => wireless::tooltip(),
         WIFI_I => match net() {
             Link::Wifi(q) => tf!("Wi‑Fi · сигнал {q}%", "Wi‑Fi · signal {q}%", ja: "Wi‑Fi · 信号 {q}%", pt: "Wi‑Fi · sinal {q}%", zh: "Wi‑Fi · 信号 {q}%"),
@@ -2163,8 +2168,14 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         return power_keys().get(((x - l.power.0) / sc(32)) as usize).copied().unwrap_or(NONE);
     }
     if x >= l.sys.0 {
-        let wl = wl_len();
+        let si = if vert() { 0 } else { sysicons::width() };
         let d0 = x - l.sys.0;
+        if si > 0 && d0 < si {
+            let idx = (d0 / sc(22)) as usize;
+            return if idx < sysicons::count() { SYSICON_BASE + idx as i32 } else { SYSICON_PLUS };
+        }
+        let d0 = d0 - si;
+        let wl = wl_len();
         if wl > 0 && d0 < wl {
             return WL_I;
         }
@@ -3104,11 +3115,29 @@ unsafe fn paint(hwnd: HWND) {
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
+    let si = sysicons::width();
+    if si > 0 {
+        let icons = sysicons::list();
+        for (i, path) in icons.iter().enumerate() {
+            let x = tb.left + i as i32 * sc(22);
+            glow(dc, SYSICON_BASE + i as i32, hot == SYSICON_BASE + i as i32, cell(x, sc(22)), pal().bg, pal().hover, sc(6));
+            let ic = sysicons::icon(path, sc(18));
+            if !ic.is_null() {
+                DrawIconEx(dc, x + sc(2), mid - sc(9), ic, sc(18), sc(18), 0, null_mut(), DI_NORMAL);
+            }
+        }
+        let x = tb.left + icons.len() as i32 * sc(22);
+        glow(dc, SYSICON_PLUS, hot == SYSICON_PLUS, cell(x, sc(22)), pal().bg, pal().hover, sc(6));
+        SelectObject(dc, f_glyph);
+        text(dc, "\u{E710}", cell(x, sc(22)), pal().dim, DT_CENTER);
+        SelectObject(dc, f_txt);
+    }
+    let chips = tb.left + si;
     let wl = wl_w();
     if wl > 0 {
-        let wr = RECT { left: tb.left, top, right: tb.left + wl, bottom: bot };
+        let wr = RECT { left: chips, top, right: chips + wl, bottom: bot };
         glow(dc, WL_I, hot == WL_I, wr, pal().bg, pal().hover, sc(8));
-        let mut x = tb.left + sc(12);
+        let mut x = chips + sc(12);
         for d in wireless::devices() {
             let pct = format!("{}%", d.pct);
             let col = if d.charging { GOOD } else if d.pct <= 15 { BAD } else if d.pct <= 40 { rgb(255, 185, 0) } else { pal().text };
@@ -3126,7 +3155,7 @@ unsafe fn paint(hwnd: HWND) {
             x += icon_sc(18) + sc(5) + tw + sc(14);
         }
     }
-    let x0 = tb.left + wl;
+    let x0 = chips + wl;
     glow(dc, LANG, hot == LANG, cell(x0, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
     let grp = RECT { left: x0 + sc(SYS_LANG + 2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
@@ -3921,6 +3950,23 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
         WIFI_I => fly::toggle_click(if left { fly::Kind::Quick } else { fly::Kind::Wifi }), // right click: the network list
+        k if k >= SYSICON_BASE && k < SYSICON_PLUS => {
+            let i = (k - SYSICON_BASE) as usize;
+            if left {
+                sysicons::run(i);
+            } else {
+                sysicons::menu(BAR.load(Relaxed) as HWND, i);
+            }
+        }
+        SYSICON_PLUS => {
+            if left {
+                let bar = BAR.load(Relaxed) as HWND;
+                if let Some(p) = sysicons::pick(bar) {
+                    sysicons::add(&p);
+                    InvalidateRect(bar, null(), 0);
+                }
+            }
+        }
         WL_I => fly::toggle_click(fly::Kind::Batteries),
         VOL_I | BAT_I => fly::toggle_click(fly::Kind::Quick),
         CLOCK if left => fly::toggle_click(fly::Kind::Cal),

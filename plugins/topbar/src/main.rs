@@ -185,7 +185,6 @@ struct Btn {
     wins: Vec<HWND>,
     icon: HICON, // the window's icon for unpinned buttons, looked up on refresh, not every animation frame
     aumid: String, // lower-case AppUserModelID: what the notification counters are matched by, "" if none
-    unread: u32, // the number an app puts in its window title ("(3) Telegram"), 0 if none
     mon: isize, // the other monitor whose bar alone shows it; 0 = primary
 }
 
@@ -1590,8 +1589,8 @@ thread_local! {
 fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
-    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), aumid: String::new(), unread: 0, mon: 0 }];
-    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), aumid: pins[i].aumid.clone(), unread: 0, mon: 0 })));
+    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), aumid: String::new(), mon: 0 }];
+    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), aumid: pins[i].aumid.clone(), mon: 0 })));
     let mut loose: Vec<HWND> = Vec::new();
     let explorer = file_explorer_exe();
     let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
@@ -1631,7 +1630,7 @@ fn refresh_buttons() {
                 Some(i) => btns[i].wins.push(w),
                 None => {
                     let (id, icon) = unsafe { win_meta(w) };
-                    btns.push(Btn { pin: None, wins: vec![w], icon, aumid: id, unread: 0, mon: 0 });
+                    btns.push(Btn { pin: None, wins: vec![w], icon, aumid: id, mon: 0 });
                     keys.push(key);
                 }
             }
@@ -1655,10 +1654,6 @@ fn refresh_buttons() {
             b.aumid = unsafe { win_meta(w) }.0;
         }
     }
-    // some apps put the unread number in the window title ("(3) Telegram"); that is the fallback when there are no toasts
-    for b in btns.iter_mut() {
-        b.unread = b.wins.iter().filter_map(|&w| unsafe { title_count(w) }).max().unwrap_or(0);
-    }
     PRIMARY_N.set(primary);
     BTNS.set(btns);
 }
@@ -1675,7 +1670,7 @@ fn by_monitor(btns: Vec<Btn>, main: isize, of: impl Fn(HWND) -> isize) -> (Vec<B
             let wins: Vec<HWND> = b.wins.iter().copied().filter(|&w| of(w) == m).collect();
             // secondary bars draw Start and idle pins from the primary entries
             if !wins.is_empty() || (m == main && (i == 0 || b.pin.is_some())) {
-                out.push(Btn { pin: b.pin, wins, icon: b.icon, aumid: b.aumid.clone(), unread: b.unread, mon: if m == main { 0 } else { m } });
+                out.push(Btn { pin: b.pin, wins, icon: b.icon, aumid: b.aumid.clone(), mon: if m == main { 0 } else { m } });
             }
         }
         if m == main {
@@ -1705,19 +1700,6 @@ unsafe fn window_title(w: HWND) -> String {
     let mut buf = vec![0u16; len as usize + 1];
     let n = GetWindowTextW(w, buf.as_mut_ptr(), len + 1);
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
-}
-
-/// Unread count some apps put at the start of the window title ("(3) WhatsApp"); None if there is none. Only the leading
-/// form is used: a number in brackets at the end is often just part of a page or document title (browsers, editors).
-unsafe fn title_count(w: HWND) -> Option<u32> {
-    let s = window_title(w);
-    let rest = s.trim_start().strip_prefix('(')?;
-    let (inside, tail) = rest.split_once(')')?;
-    if !tail.is_empty() && !tail.starts_with(' ') {
-        return None;
-    }
-    let d: String = inside.chars().take_while(|c| c.is_ascii_digit()).collect();
-    d.parse::<u32>().ok().filter(|v| (1..=999).contains(v))
 }
 
 /// A pinned web app (a Chrome/Edge/Vivaldi shortcut whose target is the browser's proxy exe with `--app-id=`): its window
@@ -2940,8 +2922,7 @@ unsafe fn paint(hwnd: HWND) {
             if !ic.is_null() {
                 DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
-            let n = badges::count(&b.aumid).unwrap_or(0).max(b.unread);
-            if n > 0 {
+            if let Some(n) = badges::count(&b.aumid) {
                 // the red circle with the number of unread notifications, kept inside the button and the bar
                 let d = sc(13).min(l.bw - sc(2)).min(h - sc(2)).max(sc(9));
                 let left = (x + l.bw - d - sc(1)).max(x + sc(1));
@@ -4556,7 +4537,7 @@ mod monitor_tests {
     #[test]
     fn each_bar_gets_its_own_windows() {
         let h = |n: usize| n as HWND;
-        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), aumid: String::new(), unread: 0, mon: 0 };
+        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), aumid: String::new(), mon: 0 };
         // window numbers double as their monitor: 1 = primary, 2 = the other one
         let (out, primary) = by_monitor(vec![b(None, vec![]), b(Some(0), vec![h(2)]), b(None, vec![h(1), h(2)])], 1, |w| w as isize);
         let got: Vec<(isize, usize)> = out.iter().map(|b| (b.mon, b.wins.len())).collect();

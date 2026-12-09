@@ -1394,8 +1394,9 @@ unsafe fn lnk_aumid(lnk: &[u16]) -> String {
 
 /// The AppUserModelID a window carries (Store apps, installed web apps), "" if none.
 unsafe fn win_aumid(h: HWND) -> String {
-    use windows::{core::GUID, Win32::{Foundation::{HWND as WHWND, PROPERTYKEY}, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow}}};
-    (|| -> Option<String> {
+    use windows::core::GUID;
+    use windows::Win32::{Foundation::{HWND as WHWND, PROPERTYKEY}, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow}};
+    let id = (|| -> Option<String> {
         let ps: IPropertyStore = SHGetPropertyStoreForWindow(WHWND(h)).ok()?;
         let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 }; // PKEY_AppUserModel_ID
         let p = PropVariantToStringAlloc(&ps.GetValue(&key).ok()?).ok()?;
@@ -1404,7 +1405,24 @@ unsafe fn win_aumid(h: HWND) -> String {
         s
     })()
     .unwrap_or_default()
-    .to_lowercase()
+    .to_lowercase();
+    if !id.is_empty() {
+        return id;
+    }
+    // A Win32 app usually sets its app id on the process, not on its windows (Discord, Telegram, Slack): the notification
+    // counters are matched by that id too.
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    let p = OpenProcess(windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if p.is_null() {
+        return String::new();
+    }
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    let ok = GetApplicationUserModelId(p, &mut len, buf.as_mut_ptr()) == 0;
+    CloseHandle(p);
+    if ok { wstr_of(&buf).to_lowercase() } else { String::new() }
 }
 
 /// Taskbar pins the user removed from our bar: Windows still lists them in `FavoritesResolve`, they must not come back.

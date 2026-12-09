@@ -1095,8 +1095,13 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         Kind::Start => {
             let f = filtered();
             let (pins, ly, rows) = start_layout(&f, w, h);
+            let q_empty = QUERY.with_borrow(|q| q.is_empty());
+            let mut v: Vec<(RECT, Act)> = Vec::new();
+            if q_empty {
+                v.push((pin_cell(0, w), Act::Explorer));
+                v.extend((0..pins).map(|i| (pin_cell(i + 1, w), Act::App(i))));
+            }
             let s = SCROLL.get();
-            let mut v: Vec<(RECT, Act)> = (0..pins).map(|i| (pin_cell(i, w), Act::App(i))).collect();
             v.extend((0..rows).filter_map(|i| {
                 let j = pins + s + i as usize;
                 (j < f.len()).then(|| (r(12, ly + 40 * i, w - 12, ly + 40 * (i + 1)), Act::App(j)))
@@ -2280,11 +2285,6 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let f = filtered();
             let (pins, ly, _rows) = start_layout(&f, w, h);
             let q_empty = q.is_empty();
-            let mut v: Vec<(RECT, Act)> = Vec::new();
-            if q_empty {
-                v.push((pin_cell(0, w), Act::Explorer));
-                v.extend((0..pins).map(|i| (pin_cell(i + 1, w), Act::App(i))));
-            }
             if q_empty {
                 SelectObject(dc, f_label);
                 text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 60, w - 24, 82), pal().dim, DT_LEFT);

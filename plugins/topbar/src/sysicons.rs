@@ -2,19 +2,22 @@
 //! (%ProgramData%\WinRust\start-buttons.txt, one place key per line).
 use super::*;
 
-/// The places the + menu offers: key, a Segoe Fluent glyph, and the shell target ("" = the file manager, which is a
-/// program rather than a shell address).
-const PLACES: [(&str, &str, &str); 9] = [
+/// The places the + menu offers: key, a Segoe Fluent glyph, and the shell target ("" = handled in `run`).
+const PLACES: [(&str, &str, &str); 10] = [
     ("explorer", "\u{E838}", ""),
+    ("computer", "\u{E7F4}", ""),
     ("docs", "\u{E8A5}", r"shell:Personal"),
     ("downloads", "\u{E896}", r"shell:Downloads"),
     ("pictures", "\u{E91B}", r"shell:My Pictures"),
     ("music", "\u{E8D6}", r"shell:My Music"),
     ("videos", "\u{E714}", r"shell:My Video"),
-    ("computer", "\u{E7F4}", r"shell:MyComputerFolder"),
-    ("settings", "\u{E713}", "ms-settings:"),
+    ("control", "\u{E770}", ""),
+    ("winsettings", "\u{E713}", ""),
     ("recycle", "\u{E74D}", r"shell:RecycleBinFolder"),
 ];
+
+/// Windows Settings' package id: activating it opens the real Settings app, not WinRust's own pages.
+const WIN_SETTINGS: &str = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
 
 fn file() -> PathBuf {
     PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join(r"WinRust\start-buttons.txt")
@@ -79,27 +82,74 @@ pub fn glyph(i: usize) -> &'static str {
 fn label_of(key: &str) -> &'static str {
     match key {
         "explorer" => t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器"),
+        "computer" => t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑"),
         "docs" => t!("Документы", "Documents", ja: "ドキュメント", pt: "Documentos", zh: "文档"),
         "downloads" => t!("Загрузки", "Downloads", ja: "ダウンロード", pt: "Downloads", zh: "下载"),
         "pictures" => t!("Изображения", "Pictures", ja: "ピクチャ", pt: "Imagens", zh: "图片"),
         "music" => t!("Музыка", "Music", ja: "ミュージック", pt: "Música", zh: "音乐"),
         "videos" => t!("Видео", "Videos", ja: "ビデオ", pt: "Vídeos", zh: "视频"),
-        "computer" => t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑"),
-        "settings" => t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置"),
+        "control" => t!("Панель управления", "Control Panel", ja: "コントロール パネル", pt: "Painel de Controle", zh: "控制面板"),
+        "winsettings" => t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置"),
         "recycle" => t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站"),
         _ => "",
     }
 }
 
-/// Runs the i-th button: the file manager, a shell folder, or a Settings page.
+/// Arke where the installer puts it (all users, then the per-user install).
+fn arke() -> Option<PathBuf> {
+    let mut c = Vec::new();
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        c.push(PathBuf::from(pf).join(r"Arke\arke.exe"));
+    }
+    if let Some(la) = std::env::var_os("LOCALAPPDATA") {
+        c.push(PathBuf::from(la).join(r"Programs\Arke\arke.exe"));
+    }
+    c.into_iter().find(|p| p.is_file())
+}
+
+/// Opens a folder in Arke (the user's file manager); the file manager of last resort otherwise.
+unsafe fn file_manager(folder: Option<&str>) {
+    if let Some(a) = arke() {
+        let mut cmd = Command::new(a);
+        match folder {
+            Some(f) => cmd.arg(f),
+            None => cmd.args(["--api", r#"{"v":1,"cmd":"run","id":"go_home"}"#]),
+        };
+        if cmd.spawn().is_ok() {
+            return;
+        }
+    }
+    match folder {
+        Some(f) => open(&wide(f)),
+        None => open(&wide(r"shell:MyComputerFolder")),
+    }
+}
+
+/// Runs the i-th button: a system place, Windows' own settings, or a shell folder.
 pub unsafe fn run(i: usize) {
     let Some(key) = list().get(i).copied() else { return };
-    if key == "explorer" {
-        // the installed file manager, else Windows Explorer
-        let rx = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"rust-explorer\rust-explorer.exe")).filter(|p| p.is_file());
-        let path = rx.unwrap_or_else(|| PathBuf::from(r"C:\Windows\explorer.exe"));
-        let _ = std::process::Command::new(path).spawn();
-        return;
+    match key {
+        "explorer" => {
+            let home = std::env::var_os("USERPROFILE").map(|h| h.to_string_lossy().to_string());
+            file_manager(home.as_deref());
+            return;
+        }
+        "computer" => {
+            file_manager(None);
+            return;
+        }
+        "control" => {
+            let _ = Command::new("control.exe").spawn();
+            return;
+        }
+        "winsettings" => {
+            // the real Settings app: WinRust's own pages would answer an ms-settings: address
+            if !activate_app(WIN_SETTINGS) {
+                let _ = Command::new(r"C:\Windows\explorer.exe").arg("ms-settings:").spawn();
+            }
+            return;
+        }
+        _ => {}
     }
     if let Some((_, _, target)) = PLACES.iter().find(|(k, _, _)| *k == key) {
         if !target.is_empty() {

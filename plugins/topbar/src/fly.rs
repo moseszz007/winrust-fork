@@ -42,6 +42,7 @@ enum Act {
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
+    Explorer,   // the file manager tile in Start's pinned grid
     AudioDev,   // Quick Settings: the current output device row → the device list
     AudioPick(usize), // a device in the output list
 }
@@ -113,13 +114,62 @@ fn phy_name(t: i32) -> &'static str {
 static APPS: Mutex<Vec<(String, Vec<u16>)>> = Mutex::new(Vec::new()); // Start menu shortcuts: (name, .lnk path)
 pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview`: stays open without focus
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
+/// An icon for Start's pinned grid at exactly the drawn size (`px`): 24 px icons stretched to 34 look blurry.
+unsafe fn start_icon(path: &Vec<u16>, px: i32) -> HICON {
+    START_ICONS.with_borrow_mut(|m| {
+        *m.entry(path.clone()).or_insert_with(|| unsafe {
+            let shown = wstr(path);
+            if shown.starts_with("shell:") || shown.to_lowercase().ends_with(".exe") {
+                let ic = item_icon(&shown, px);
+                if !ic.is_null() {
+                    return ic;
+                }
+            }
+            let id = lnk_aumid(path);
+            if !id.is_empty() {
+                let ic = item_icon(&format!(r"shell:AppsFolder\{id}"), px);
+                if !ic.is_null() {
+                    return ic;
+                }
+            }
+            let t = lnk_target(path);
+            let ic = item_icon(&t, px);
+            if !ic.is_null() {
+                return ic;
+            }
+            lnk_icon(path, &t)
+        })
+    })
+}
+
+/// The file manager tile always sits first in the pinned grid.
+unsafe fn explorer_icon(px: i32) -> HICON {
+    static KEY: [u16; 1] = [0xFFFF];
+    let key = KEY.to_vec();
+    START_ICONS.with_borrow_mut(|m| {
+        *m.entry(key).or_insert_with(|| {
+            let exe = std::env::var_os("ProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"rust-explorer\rust-explorer.exe")).filter(|p| p.is_file());
+            let path = exe.map_or_else(|| r"C:\Windows\explorer.exe".into(), |p| p);
+            item_icon(&path.to_string_lossy(), px)
+        })
+    })
+}
+
+/// Opens the installed file manager: rust-explorer when present, Explorer otherwise.
+unsafe fn launch_file_manager() {
+    let rx = std::env::var_os("ProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"rust-explorer\rust-explorer.exe"));
+    let p = rx.filter(|p| p.is_file()).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\explorer.exe"));
+    let _ = std::process::Command::new(p).spawn();
+}
+
 /// The Start layout: how many pinned apps fit the grid, where the "All apps" list starts, and how many rows it shows.
 /// Pins make a grid at the top (up to two rows); folders are a section at the end of the list.
 fn start_layout(f: &[usize], w: i32, h: i32) -> (usize, i32, i32) {
     let typed = !QUERY.with_borrow(|q| q.is_empty());
-    let pins = if typed { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(8) };
-    let grid_h = ((pins as i32 + 3) / 4) * 78;
-    let list_y = if typed { 66 } else if pins > 0 { 84 + grid_h + 26 } else { 84 };
+    let pins = if typed { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(7) };
+    let tiles = if typed { 0 } else { pins + 1 }; // the file manager tile leads the grid
+    let grid_h = ((tiles as i32 + 3) / 4) * 78;
+    let list_y = if typed { 66 } else { 84 + grid_h + 26 };
     let rows = ((h - list_y - 64) / 40).max(1);
     let _ = w;
     (pins, list_y, rows)
@@ -147,6 +197,7 @@ thread_local! {
     static SCROLL: Cell<usize> = const { Cell::new(0) };
     static SELALL: Cell<bool> = const { Cell::new(false) }; // Ctrl+A in the search: the next key replaces the query
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
+    static START_ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // the pinned tiles, loaded at their drawn size
     static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
@@ -1462,6 +1513,10 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             slide(a, x, rect);
         }
         Act::WifiMore => toggle(Kind::Wifi),
+        Act::Explorer => {
+            close();
+            unsafe { launch_file_manager() };
+        }
         Act::AudioDev => toggle(Kind::Audio),
         Act::AudioPick(i) => {
             let devs = crate::audio::devices();
@@ -1677,9 +1732,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
-    let sface = wide(winrust_common::style::small_face());
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&sface, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
+    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
     let (f_semi, f_head, f_gs, f_label) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600));
     let card = card();
     let of = SelectObject(dc, f_txt);
@@ -2226,11 +2280,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let f = filtered();
             let (pins, ly, _rows) = start_layout(&f, w, h);
             let q_empty = q.is_empty();
+            let mut v: Vec<(RECT, Act)> = Vec::new();
+            if q_empty {
+                v.push((pin_cell(0, w), Act::Explorer));
+                v.extend((0..pins).map(|i| (pin_cell(i + 1, w), Act::App(i))));
+            }
             if q_empty {
                 SelectObject(dc, f_label);
-                if pins > 0 {
-                    text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 60, w - 24, 82), pal().dim, DT_LEFT);
-                }
+                text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 60, w - 24, 82), pal().dim, DT_LEFT);
                 text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().dim, DT_LEFT);
                 SelectObject(dc, f_txt);
             }
@@ -2270,12 +2327,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             }
                             let sz = sc(34);
                             let ix = rc.left + (rc.right - rc.left - sz) / 2;
+                            let ic = start_icon(&app.1, sz);
                             if !ic.is_null() {
                                 DrawIconEx(dc, ix, rc.top + sc(8), ic, sz, sz, 0, null_mut(), DI_NORMAL);
                             }
-                            SelectObject(dc, f_small);
-                            text(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(48), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, if sel { pal().accent } else { pal().text }, DT_CENTER | DT_END_ELLIPSIS);
                             SelectObject(dc, f_txt);
+                            text(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(48), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, if sel { pal().accent } else { pal().text }, DT_CENTER | DT_END_ELLIPSIS);
                             continue;
                         }
                         let path = wstr(&app.1);
@@ -2319,6 +2376,17 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         };
                         text(dc, &kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_txt);
+                    }
+                    Act::Explorer => {
+                        g(*a, *rc, pal().bg, pal().hover, sc(8));
+                        let sz = sc(34);
+                        let ix = rc.left + (rc.right - rc.left - sz) / 2;
+                        let ic = explorer_icon(sz);
+                        if !ic.is_null() {
+                            DrawIconEx(dc, ix, rc.top + sc(8), ic, sz, sz, 0, null_mut(), DI_NORMAL);
+                        }
+                        SelectObject(dc, f_txt);
+                        text(dc, t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器"), RECT { left: rc.left + sc(4), top: rc.top + sc(48), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
                     }
                     Act::Power(p) => {
                         let armed = CONFIRM.get() == p as i32;

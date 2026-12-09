@@ -14,6 +14,7 @@ pub enum Kind {
     Cal,
     Start,
     Menu, // right-click menu of the bar
+    Audio, // output devices, opened from Quick Settings
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -40,6 +41,8 @@ enum Act {
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
+    AudioDev,   // Quick Settings: the current output device row → the device list
+    AudioPick(usize), // a device in the output list
 }
 
 /// Start's banner: the mod store lives in the search card (rs-launcher), opened on its "mods" page (hotkey id 3).
@@ -697,11 +700,12 @@ fn note_x(w: i32, i: i32) -> RECT {
 
 fn size(k: Kind) -> (i32, i32) {
     match k {
-        Kind::Quick => (360, 252 + 84 + MEDIA_H + 44 * sliders()),
+        Kind::Quick => (360, 448 + 44 * sliders()),
         Kind::Cal => (330, CAL_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
         Kind::Start => (560, 640),
         Kind::Menu => (MW, menu_rows().1),
+        Kind::Audio => (360, 56 + 46 * crate::audio::devices().len() as i32),
     }
 }
 
@@ -850,7 +854,7 @@ const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
 
 /// The player card: under the sliders, above the footer.
 fn media_card(w: i32) -> RECT {
-    let t = SL_TOP + 44 * sliders() + 12;
+    let t = SL_TOP + 44 * sliders() + 56;
     r(16, t, w - 16, t + MEDIA_H - 8)
 }
 
@@ -920,8 +924,14 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             }
             v.push((r(24, y, 60, y + 40), Act::Mute));
             v.push((r(64, y, w - 24, y + 40), Act::VolSlide));
+            let dy = SL_TOP + 44 * sliders() + 6;
+            v.push((r(16, dy, w - 16, dy + 40), Act::AudioDev));
             v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
             v
+        }
+        Kind::Audio => {
+            let n = crate::audio::devices().len() as i32;
+            (0..n).map(|i| (r(12, 56 + 46 * i, w - 12, 56 + 46 * i + 40), Act::AudioPick(i as usize))).collect()
         }
         Kind::Cal => {
             let mut v = vec![(r(w - 84, 10, w - 52, 42), Act::CalPrev), (r(w - 48, 10, w - 16, 42), Act::CalNext), (r(16, 10, w - 100, 42), Act::CalToday)];
@@ -1233,6 +1243,7 @@ pub fn toggle(k: Kind) {
                 crate::quick::refresh();
             }
             Kind::Cal => crate::notif::refresh(),
+            Kind::Audio => crate::audio::refresh(),
             Kind::Start => {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 std::thread::spawn(load_apps); // apps installed since the last open show up (the panel repaints every second)
@@ -1363,6 +1374,16 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             slide(a, x, rect);
         }
         Act::WifiMore => toggle(Kind::Wifi),
+        Act::AudioDev => toggle(Kind::Audio),
+        Act::AudioPick(i) => {
+            let devs = crate::audio::devices();
+            if let Some(d) = devs.get(i) {
+                if crate::audio::set_default(&d.id) {
+                    crate::audio::refresh();
+                }
+            }
+            close();
+        }
         Act::WifiSwitch => wifi_radio(WIFI.get() < 0 && NETS.with_borrow(|n| n.is_empty())),
         Act::Tile(i) => match i {
             0 => wifi_radio(WIFI.get() < 0),
@@ -1568,8 +1589,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
+    let sface = wide(winrust_common::style::small_face());
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
+    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&sface, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
     let (f_semi, f_head, f_gs, f_label) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600));
     let card = card();
     let of = SelectObject(dc, f_txt);
@@ -1666,6 +1688,18 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_glyph);
             text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
             track(dc, rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
+            // the output device: the current one, a click opens the list
+            let dy = SL_TOP + 44 * n + 6;
+            surface(dc, r(16, dy, w - 16, dy + 40), card, sc(18));
+            g(Act::AudioDev, r(16, dy, w - 16, dy + 40), card, mix(card, pal().text, 0.06), sc(18));
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E7F5}", r(28, dy, 60, dy + 40), mix(pal().dim, pal().text, 0.5), DT_CENTER);
+            SelectObject(dc, f_small);
+            let dev = crate::audio::current_name();
+            let dev = if dev.is_empty() { t!("Вывод звука", "Sound output", ja: "音の出力", pt: "Saída de som", zh: "声音输出") } else { dev.as_str() };
+            text(dc, dev, r(64, dy, w - 44, dy + 40), pal().text, DT_LEFT | DT_END_ELLIPSIS);
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E76C}", r(w - 42, dy, w - 20, dy + 40), pal().dim, DT_CENTER);
             // the player: what plays now, previous / play-pause / next
             let mc = media_card(w);
             surface(dc, mc, card, sc(18));
@@ -1704,6 +1738,27 @@ unsafe fn paint(hw: HWND, k: Kind) {
             g(Act::Settings("ms-settings:"), inset(gear, 1), card, mix(card, pal().text, 0.08), sc(38));
             SelectObject(dc, f_glyph);
             text(dc, "\u{E713}", gear, pal().text, DT_CENTER);
+        }
+        Kind::Audio => {
+            SelectObject(dc, f_head);
+            text(dc, t!("Устройство вывода", "Output device", ja: "出力デバイス", pt: "Dispositivo de saída", zh: "输出设备"), r(20, 16, w - 20, 48), pal().text, DT_LEFT);
+            let devs = crate::audio::devices();
+            let cur = crate::audio::current();
+            if devs.is_empty() {
+                SelectObject(dc, f_small);
+                text(dc, t!("Нет активных устройств вывода", "No active output devices", ja: "有効な出力デバイスがありません", pt: "Nenhum dispositivo de saída ativo", zh: "没有活动的输出设备"), r(20, 60, w - 20, 90), pal().dim, DT_LEFT);
+            }
+            for (i, d) in devs.iter().enumerate() {
+                let top = 56 + 46 * i as i32;
+                let row = r(12, top, w - 12, top + 40);
+                g(Act::AudioPick(i), row, card, mix(card, pal().text, 0.06), sc(14));
+                SelectObject(dc, f_small);
+                text(dc, &d.name, r(24, top, w - 52, top + 40), pal().text, DT_LEFT | DT_END_ELLIPSIS);
+                if d.id == cur {
+                    SelectObject(dc, f_glyph);
+                    text(dc, "\u{E73E}", r(w - 50, top, w - 24, top + 40), pal().accent, DT_CENTER);
+                }
+            }
         }
         Kind::Cal => {
             let (y, m) = CAL.get();

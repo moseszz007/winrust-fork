@@ -33,6 +33,7 @@ mod settings;
 mod second; // a bar on every other monitor
 mod notif; // notifications under the calendar
 mod badges; // circles with the unread count on app buttons
+mod audio; // playback devices for the Quick Settings panel
 mod thumbs;
 mod wmi;
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
@@ -185,6 +186,7 @@ struct Btn {
     wins: Vec<HWND>,
     icon: HICON, // the window's icon for unpinned buttons, looked up on refresh, not every animation frame
     aumid: String, // lower-case AppUserModelID: what the notification counters are matched by, "" if none
+    exe: String, // lower-case exe path: the notification counters fall back to its name when there is no AUMID
     mon: isize, // the other monitor whose bar alone shows it; 0 = primary
 }
 
@@ -350,10 +352,10 @@ unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
 /// same air on both sides, so a narrow clock ("9:05") and a wide date sit the same in it.
 fn clock_w() -> i32 {
     unsafe {
-        let [_, f_small, _, f_bold] = bar_fonts();
+        let [_, f_small, _, _] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
         let (tm, dt) = clock_texts();
-        let w = clock_cell_w(text_size(dc, f_bold, &tm).0, text_size(dc, f_small, &dt).0);
+        let w = clock_cell_w(text_size(dc, f_small, &tm).0, text_size(dc, f_small, &dt).0);
         DeleteDC(dc);
         w
     }
@@ -1589,8 +1591,8 @@ thread_local! {
 fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
-    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), aumid: String::new(), mon: 0 }];
-    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), aumid: pins[i].aumid.clone(), mon: 0 })));
+    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), aumid: String::new(), exe: String::new(), mon: 0 }];
+    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), aumid: pins[i].aumid.clone(), exe: pins[i].target.clone(), mon: 0 })));
     let mut loose: Vec<HWND> = Vec::new();
     let explorer = file_explorer_exe();
     let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
@@ -1630,7 +1632,7 @@ fn refresh_buttons() {
                 Some(i) => btns[i].wins.push(w),
                 None => {
                     let (id, icon) = unsafe { win_meta(w) };
-                    btns.push(Btn { pin: None, wins: vec![w], icon, aumid: id, mon: 0 });
+                    btns.push(Btn { pin: None, wins: vec![w], icon, aumid: id, exe: exe.clone(), mon: 0 });
                     keys.push(key);
                 }
             }
@@ -1670,7 +1672,7 @@ fn by_monitor(btns: Vec<Btn>, main: isize, of: impl Fn(HWND) -> isize) -> (Vec<B
             let wins: Vec<HWND> = b.wins.iter().copied().filter(|&w| of(w) == m).collect();
             // secondary bars draw Start and idle pins from the primary entries
             if !wins.is_empty() || (m == main && (i == 0 || b.pin.is_some())) {
-                out.push(Btn { pin: b.pin, wins, icon: b.icon, aumid: b.aumid.clone(), mon: if m == main { 0 } else { m } });
+                out.push(Btn { pin: b.pin, wins, icon: b.icon, aumid: b.aumid.clone(), exe: b.exe.clone(), mon: if m == main { 0 } else { m } });
             }
         }
         if m == main {
@@ -2618,7 +2620,7 @@ unsafe fn clock_texts_of(locale: u32) -> (String, String) {
 /// The side bar: the same layout as the bottom one, run along the height (top to bottom: gear, search, Start, pins and windows,
 /// tray, system, clock), icons only.
 unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
-    let [f_txt, f_small, f_glyph, f_bold] = fonts;
+    let [f_txt, f_small, f_glyph, _f_bold] = fonts;
     let l = layout(cr.bottom);
     let fg = GetForegroundWindow();
     let (lft, rgt) = (sc(6), cr.right - sc(6));
@@ -2722,7 +2724,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
     let mid = (cb.top + cb.bottom) / 2;
-    SelectObject(dc, f_bold);
+    SelectObject(dc, f_small);
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
@@ -2800,9 +2802,10 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
         DeleteObject(f);
     });
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
+    let sface = wide(winrust_common::style::small_face());
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let icon_px = (16.0 * icon_size as f32 / 100.0).round() as i32;
-    let fonts = [font(&face, 13 * pct / 100, 400), font(&face, 12 * pct / 100, 400), font(&gface, icon_px, 400), font(&face, 13 * pct / 100, 600)];
+    let fonts = [font(&face, 13 * pct / 100, 400), font(&sface, 12 * pct / 100, 400), font(&gface, icon_px, 400), font(&face, 13 * pct / 100, 600)];
     FONTS.set((fonts, key));
     fonts
 }
@@ -2922,7 +2925,7 @@ unsafe fn paint(hwnd: HWND) {
             if !ic.is_null() {
                 DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
-            if let Some(n) = badges::count(&b.aumid) {
+            if let Some(n) = badges::count(&b.aumid, &b.exe) {
                 // the red circle with the number of unread notifications, kept inside the button and the bar
                 let d = sc(13).min(l.bw - sc(2)).min(h - sc(2)).max(sc(9));
                 let left = (x + l.bw - d - sc(1)).max(x + sc(1));
@@ -3005,11 +3008,11 @@ unsafe fn paint(hwnd: HWND) {
         text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
     }
 
-    // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
+    // time over the date (dimmed), both in the small UI face like Windows' own taskbar; the cell fits the wider line
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
     glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
-    SelectObject(dc, f_bold);
+    SelectObject(dc, f_small);
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
@@ -4537,7 +4540,7 @@ mod monitor_tests {
     #[test]
     fn each_bar_gets_its_own_windows() {
         let h = |n: usize| n as HWND;
-        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), aumid: String::new(), mon: 0 };
+        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), aumid: String::new(), exe: String::new(), mon: 0 };
         // window numbers double as their monitor: 1 = primary, 2 = the other one
         let (out, primary) = by_monitor(vec![b(None, vec![]), b(Some(0), vec![h(2)]), b(None, vec![h(1), h(2)])], 1, |w| w as isize);
         let got: Vec<(isize, usize)> = out.iter().map(|b| (b.mon, b.wins.len())).collect();

@@ -588,6 +588,12 @@ pub fn sans_face() -> &'static str {
     F.get_or_init(|| if font_file("SegUIVar.ttf") { "Segoe UI Variable Text" } else { "Segoe UI" })
 }
 
+/// Segoe UI Variable Small: the small text of the taskbar and menus in Windows 11.
+pub fn small_face() -> &'static str {
+    static F: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    F.get_or_init(|| if font_file("SegUIVar.ttf") { "Segoe UI Variable Small" } else { "Segoe UI" })
+}
+
 /// The UI font of the current style.
 pub fn ui_face() -> &'static str {
     match style() {

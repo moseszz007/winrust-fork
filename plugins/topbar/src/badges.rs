@@ -18,11 +18,25 @@ fn counts() -> &'static Mutex<HashMap<String, u32>> {
 }
 
 /// How many notifications the app behind `aumid` (lower-case) still has in Action Center. None = no circle.
-pub(crate) fn count(aumid: &str) -> Option<u32> {
-    if aumid.is_empty() {
+///
+/// When the window has no AppUserModelID (most unpackaged Win32 apps), the notifications of the app still carry one,
+/// often just its name ("Telegram", "Discord"): those are matched by the exe's file name.
+pub(crate) fn count(aumid: &str, exe: &str) -> Option<u32> {
+    let c = counts().lock().ok()?;
+    if !aumid.is_empty() {
+        let n = *c.get(aumid)?;
+        return (n > 0).then_some(n);
+    }
+    let stem = std::path::Path::new(exe).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+    if stem.len() < 4 {
         return None;
     }
-    let n = *counts().lock().ok()?.get(aumid)?;
+    let mut n = 0u32;
+    for (k, &v) in c.iter() {
+        if k == &stem || k.contains(&stem) {
+            n += v;
+        }
+    }
     (n > 0).then_some(n)
 }
 

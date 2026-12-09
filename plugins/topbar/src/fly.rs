@@ -113,9 +113,24 @@ fn phy_name(t: i32) -> &'static str {
 static APPS: Mutex<Vec<(String, Vec<u16>)>> = Mutex::new(Vec::new()); // Start menu shortcuts: (name, .lnk path)
 pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview`: stays open without focus
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
-const ROWS: usize = 10;
-/// The app list starts under the store banner, or in its place (#352).
-fn list_y() -> i32 { if crate::opt(crate::Opt::NoStore) != 0 { 66 } else { 128 } }
+/// The Start layout: how many pinned apps fit the grid, where the "All apps" list starts, and how many rows it shows.
+/// Pins make a grid at the top (up to two rows); folders are a section at the end of the list.
+fn start_layout(f: &[usize], w: i32, h: i32) -> (usize, i32, i32) {
+    let typed = !QUERY.with_borrow(|q| q.is_empty());
+    let pins = if typed { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(8) };
+    let grid_h = ((pins as i32 + 3) / 4) * 78;
+    let list_y = if typed { 66 } else if pins > 0 { 84 + grid_h + 26 } else { 84 };
+    let rows = ((h - list_y - 64) / 40).max(1);
+    let _ = w;
+    (pins, list_y, rows)
+}
+
+/// A pinned app's grid cell: four columns across the panel.
+fn pin_cell(i: usize, w: i32) -> RECT {
+    let cell = (w - 40 - 3 * 8) / 4;
+    let (col, row) = ((i % 4) as i32, (i / 4) as i32);
+    r(20 + col * (cell + 8), 84 + row * 78, 20 + col * (cell + 8) + cell, 84 + row * 78 + 78)
+}
 
 thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
@@ -280,13 +295,21 @@ fn grouped(paths: &[String], first: Vec<usize>, open: &str) -> Vec<usize> {
     let has_row = |g: &str| paths.iter().any(|p| p.strip_prefix(GROUP) == Some(g));
     let mut v = first;
     let pinned = v.len();
+    // apps first, in alphabetical order; folders are a section of their own at the end instead of being mixed into the list
     for i in 0..paths.len() {
-        if v[..pinned].contains(&i) || group_of(&paths[i]).is_some_and(has_row) {
+        if v[..pinned].contains(&i) || paths[i].starts_with(GROUP) || group_of(&paths[i]).is_some_and(has_row) {
             continue;
         }
         v.push(i);
-        if let Some(g) = paths[i].strip_prefix(GROUP).filter(|g| *g == open) {
-            let own: Vec<usize> = (0..paths.len()).filter(|&k| group_of(&paths[k]) == Some(g) && !v[..pinned].contains(&k)).collect();
+    }
+    for i in 0..paths.len() {
+        let Some(g) = paths[i].strip_prefix(GROUP) else { continue };
+        if v.contains(&i) {
+            continue;
+        }
+        v.push(i);
+        if g == open {
+            let own: Vec<usize> = (0..paths.len()).filter(|&k| group_of(&paths[k]) == Some(g) && !v.contains(&k)).collect();
             v.extend(own);
         }
     }
@@ -1020,10 +1043,15 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         }
         Kind::Start => {
             let f = filtered();
+            let (pins, ly, rows) = start_layout(&f, w, h);
             let s = SCROLL.get();
-            let mut v: Vec<_> = (0..ROWS).filter(|i| s + i < f.len()).map(|i| (r(12, list_y() + 40 * i as i32, w - 12, list_y() + 40 * (i as i32 + 1)), Act::App(s + i))).collect();
+            let mut v: Vec<(RECT, Act)> = (0..pins).map(|i| (pin_cell(i, w), Act::App(i))).collect();
+            v.extend((0..rows).filter_map(|i| {
+                let j = pins + s + i as usize;
+                (j < f.len()).then(|| (r(12, ly + 40 * i, w - 12, ly + 40 * (i + 1)), Act::App(j)))
+            }));
             if crate::opt(crate::Opt::NoStore) == 0 {
-                v.push((r(20, 66, w - 20, 118), Act::Store));
+                v.push((r(w - 96, 24, w - 64, 52), Act::Store)); // the bag, right of the search field
             }
             v.extend((0..4u8).map(|i| (r(w - 16 - 4 * 44 + 44 * i as i32, h - 52, w - 16 - 4 * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(i))));
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
@@ -2190,69 +2218,106 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 SelectObject(dc, f_txt);
             }
             if let Some((sr, sa)) = rects(k).into_iter().find(|(_, a)| *a == Act::Store) {
-                let tint = mix(card, pal().accent, 0.16);
-                g(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
-                fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
+                g(sa, sr, card, mix(card, pal().text, 0.1), sc(12));
                 SelectObject(dc, f_glyph);
-                text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER); // shopping bag
+                text(dc, "\u{E719}", sr, if hot(sa) { pal().text } else { pal().dim }, DT_CENTER);
                 SelectObject(dc, f_txt);
-                text(dc, t!("Магазин модов", "Mod store", ja: "MOD ストア", pt: "Loja de mods", zh: "模组商店"), RECT { left: sr.left + sc(56), top: sr.top + sc(6), right: sr.right - sc(40), bottom: sr.top + sc(28) }, pal().text, DT_LEFT);
-                SelectObject(dc, f_small);
-                text(dc, t!("Фишки от сообщества, проверенные модератором", "Features from the community, checked by a moderator", ja: "コミュニティ製の機能、モデレーター確認済み", pt: "Recursos da comunidade, verificados por um moderador", zh: "社区制作的功能，经审核员审核"), RECT { left: sr.left + sc(56), top: sr.top + sc(27), right: sr.right - sc(40), bottom: sr.bottom - sc(6) }, pal().dim, DT_LEFT);
-                SelectObject(dc, f_txt);
-                text(dc, "›", RECT { left: sr.right - sc(36), right: sr.right - sc(12), ..sr }, pal().dim, DT_CENTER);
             }
             let f = filtered();
+            let (pins, ly, _rows) = start_layout(&f, w, h);
+            let q_empty = q.is_empty();
+            if q_empty {
+                SelectObject(dc, f_label);
+                if pins > 0 {
+                    text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 60, w - 24, 82), pal().dim, DT_LEFT);
+                }
+                text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().dim, DT_LEFT);
+                SelectObject(dc, f_txt);
+            }
             if f.is_empty() {
                 if q.is_empty() {
-                    text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有"), r(24, list_y(), w - 24, list_y() + 30), pal().text, DT_LEFT);
-                    text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加"), r(24, list_y() + 30, w - 24, list_y() + 58), pal().dim, DT_LEFT);
-                    text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单"), r(24, list_y() + 58, w - 24, list_y() + 86), pal().dim, DT_LEFT);
+                    text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有"), r(24, ly, w - 24, ly + 30), pal().text, DT_LEFT);
+                    text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加"), r(24, ly + 30, w - 24, ly + 58), pal().dim, DT_LEFT);
+                    text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单"), r(24, ly + 58, w - 24, ly + 86), pal().dim, DT_LEFT);
                 } else {
-                    text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用"), r(24, list_y(), w - 24, list_y() + 40), pal().dim, DT_LEFT);
+                    text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用"), r(24, ly, w - 24, ly + 40), pal().dim, DT_LEFT);
                 }
             }
             let rs = rects(k);
             let apps = APPS.lock().unwrap();
+            let icon_of_path = |p: &Vec<u16>| ICONS.with_borrow_mut(|m| *m.entry(p.clone()).or_insert_with(|| { let t = lnk_target(p); unsafe { lnk_icon(p, &t) } }));
+            let letter = |idx: usize| f.get(idx).and_then(|&ai| apps.get(ai)).and_then(|a| a.0.chars().next()).map(|c| c.to_uppercase().next().unwrap_or(c));
             for (rc, a) in &rs {
                 match *a {
                     Act::App(i) => {
                         // the list is reloaded on a background thread: an index from a moment ago may be gone
                         let Some(app) = f.get(i).and_then(|&ai| apps.get(ai)) else { continue };
-                        // the row that was just pinned pulses in the accent colour for a moment
                         let pulse = JUST.with_borrow(|j| {
                             let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
                             if age < 1.0 && !j.0.is_empty() && app.1 == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
                         });
-                        let sel = i == SEL.get(); // what Enter opens
+                        let sel = i == SEL.get();
                         if pulse > 0.0 || sel {
                             BUSY.set(BUSY.get() || pulse > 0.0);
                             fill(dc, *rc, mix(if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
                         }
                         g(*a, *rc, if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
+                        let ic = icon_of_path(&app.1);
+                        if i < pins {
+                            // pinned app: a tile in the grid, icon over a centred label
+                            if sel {
+                                fill(dc, RECT { left: rc.left, top: rc.top + sc(6), right: rc.left + sc(3), bottom: rc.bottom - sc(6) }, pal().accent, sc(3));
+                            }
+                            let sz = sc(34);
+                            let ix = rc.left + (rc.right - rc.left - sz) / 2;
+                            if !ic.is_null() {
+                                DrawIconEx(dc, ix, rc.top + sc(8), ic, sz, sz, 0, null_mut(), DI_NORMAL);
+                            }
+                            SelectObject(dc, f_small);
+                            text(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(48), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, if sel { pal().accent } else { pal().text }, DT_CENTER | DT_END_ELLIPSIS);
+                            SelectObject(dc, f_txt);
+                            continue;
+                        }
+                        let path = wstr(&app.1);
+                        let folder = path.strip_prefix(GROUP);
+                        if folder.is_none() && q_empty {
+                            // an alphabetical rail: the letter once, a hairline above each new letter
+                            let new_letter = letter(i) != if i > pins { letter(i - 1) } else { None };
+                            if new_letter {
+                                fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.09), 0);
+                                SelectObject(dc, f_label);
+                                if let Some(c) = letter(i) {
+                                    text(dc, &c.to_string(), RECT { left: rc.left + sc(10), right: rc.left + sc(34), ..*rc }, pal().dim, DT_LEFT);
+                                }
+                            }
+                        } else if folder.is_some() {
+                            fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.09), 0);
+                        }
+                        let (ix, tx) = if q_empty { (rc.left + sc(44), rc.left + sc(84)) } else { (rc.left + sc(13), rc.left + sc(52)) };
+                        if folder.is_some() {
+                            SelectObject(dc, f_glyph);
+                            text(dc, if folder == Some(OPEN_GROUP.lock().unwrap().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, RECT { left: ix, right: ix + sc(28), ..*rc }, pal().accent, DT_CENTER);
+                            SelectObject(dc, f_txt);
+                        } else if !ic.is_null() {
+                            DrawIconEx(dc, ix, (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL);
+                        }
                         if sel {
                             fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
                         }
-                        let ic = ICONS.with_borrow_mut(|m| {
-                            *m.entry(app.1.clone()).or_insert_with(|| {
-                                let t = lnk_target(&app.1);
-                                lnk_icon(&app.1, &t)
-                            })
-                        });
-                        let id = wstr(&app.1);
-                        let folder = id.strip_prefix(GROUP);
-                        if folder.is_some() {
-                            SelectObject(dc, f_glyph);
-                            text(dc, if folder == Some(OPEN_GROUP.lock().unwrap().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, RECT { left: rc.left + sc(8), right: rc.left + sc(44), ..*rc }, pal().accent, DT_CENTER);
-                            SelectObject(dc, f_txt);
-                        } else if !ic.is_null() {
-                            DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
-                        }
-                        let store = wstr(&app.1).starts_with("shell:");
-                        text(dc, &app.0, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
+                        let store = path.starts_with("shell:");
+                        text(dc, &app.0, RECT { left: tx, top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
                         SelectObject(dc, f_small);
-                        let kind = if sel && !q.is_empty() { "Enter ↵" } else if store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用") } else { "" };
-                        text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
+                        let kind = if sel && !q.is_empty() {
+                            "Enter ↵".to_string()
+                        } else if let Some(g) = folder {
+                            let n = apps.iter().filter(|x| group_of(&wstr(&x.1)) == Some(g)).count();
+                            tf!("{} прил.", "{} apps", ja: "{} 個", pt: "{} apps", zh: "{} 个", n)
+                        } else if store {
+                            t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用").to_string()
+                        } else {
+                            String::new()
+                        };
+                        text(dc, &kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_txt);
                     }
                     Act::Power(p) => {
@@ -2430,7 +2495,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 // A wheel notch over Quick Settings went to the system volume wherever the pointer was (#392): only
                 // the volume slider and the volume keys change it now.
                 Kind::Quick => {}
-                Kind::Start => SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(filtered().len().saturating_sub(ROWS)) }),
+                Kind::Start => {
+                    let f = filtered();
+                    let mut cr: RECT = zeroed();
+                    GetClientRect(hw, &mut cr);
+                    let (pins, _, rows) = start_layout(&f, cr.right, cr.bottom);
+                    let max = f.len().saturating_sub(pins).saturating_sub(rows as usize);
+                    SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(max) });
+                }
                 _ => {}
             }
             InvalidateRect(hw, null(), 0);
@@ -2441,7 +2513,16 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             if n > 0 {
                 let s = if wp == VK_DOWN as usize { (SEL.get() + 1).min(n - 1) } else { SEL.get().saturating_sub(1) };
                 SEL.set(s);
-                SCROLL.set(SCROLL.get().min(s).max((s + 1).saturating_sub(ROWS)));
+                let f = filtered();
+                let mut cr: RECT = zeroed();
+                GetClientRect(hw, &mut cr);
+                let (pins, _, rows) = start_layout(&f, cr.right, cr.bottom);
+                if s < pins {
+                    SCROLL.set(0);
+                } else {
+                    let sp = s - pins;
+                    SCROLL.set(SCROLL.get().min(sp).max((sp + 1).saturating_sub(rows as usize)));
+                }
                 InvalidateRect(hw, null(), 0);
             }
         }
@@ -2545,9 +2626,9 @@ mod group_tests {
         assert_eq!(super::group_of(&p(r"Git\Git Bash.lnk")), Some("Git"));
         assert_eq!(super::group_of(&p("Paint.lnk")), None);
         let paths = vec!["group:Git".to_string(), p(r"Git\Git Bash.lnk"), p(r"Git\Git GUI.lnk"), p("Paint.lnk"), p(r"Solo\Solo.lnk")];
-        assert_eq!(super::grouped(&paths, vec![], ""), [0, 3, 4]); // a folder with one app has no row: the app is listed
-        assert_eq!(super::grouped(&paths, vec![], "Git"), [0, 1, 2, 3, 4]);
-        assert_eq!(super::grouped(&paths, vec![3], ""), [3, 0, 4]);
+        assert_eq!(super::grouped(&paths, vec![], ""), [3, 4, 0]); // apps first, folders are a section at the end
+        assert_eq!(super::grouped(&paths, vec![], "Git"), [3, 4, 0, 1, 2]); // an opened folder lists its apps under it
+        assert_eq!(super::grouped(&paths, vec![3], ""), [3, 4, 0]); // the pin stays first
     }
 }
 

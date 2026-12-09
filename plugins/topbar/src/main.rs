@@ -1307,9 +1307,17 @@ unsafe fn win_icon(w: HWND, id: &str) -> HICON {
     // own and web apps installed from a browser (a PWA shows its own icon, not the browser's).
     if !id.is_empty() {
         let key = format!("aumid:{id}");
-        let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(key).or_insert_with(|| item_icon(&format!(r"shell:AppsFolder\{id}"), icon_px())));
+        let shell = id.strip_prefix("pwa:").map_or_else(|| format!(r"shell:AppsFolder\{id}"), |app| format!(r"shell:AppsFolder\{app}"));
+        let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(key).or_insert_with(|| item_icon(&shell, icon_px())));
         if !ic.is_null() {
             return ic;
+        }
+        // a PWA or another app whose shell item has no icon: the window itself carries the right one
+        if !is_host(&exe) {
+            let wi = icon_of(w);
+            if !wi.is_null() {
+                return wi;
+            }
         }
     }
     if exe.is_empty() || is_host(&exe) {
@@ -1448,18 +1456,29 @@ unsafe fn lnk_aumid(lnk: &[u16]) -> String {
 unsafe fn win_aumid(h: HWND) -> String {
     use windows::core::GUID;
     use windows::Win32::{Foundation::{HWND as WHWND, PROPERTYKEY}, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow}};
-    let id = (|| -> Option<String> {
-        let ps: IPropertyStore = SHGetPropertyStoreForWindow(WHWND(h)).ok()?;
-        let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 }; // PKEY_AppUserModel_ID
-        let p = PropVariantToStringAlloc(&ps.GetValue(&key).ok()?).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const _));
-        s
-    })()
-    .unwrap_or_default()
-    .to_lowercase();
+    const FMT: GUID = GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3);
+    let read = |pid: u32| -> String {
+        (|| -> Option<String> {
+            let ps: IPropertyStore = SHGetPropertyStoreForWindow(WHWND(h)).ok()?;
+            let p = PropVariantToStringAlloc(&ps.GetValue(&PROPERTYKEY { fmtid: FMT, pid }).ok()?).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const _));
+            s
+        })()
+        .unwrap_or_default()
+    };
+    let id = read(5).to_lowercase(); // PKEY_AppUserModel_ID
     if !id.is_empty() {
         return id;
+    }
+    // a Chromium PWA without an AUMID on its window still names its app in the relaunch command: keep it apart from the
+    // browser's own windows and let its icon come from the window itself
+    let cmd = read(2); // PKEY_AppUserModel_RelaunchCommand
+    if let Some(rest) = cmd.split("--app-id=").nth(1) {
+        let app = rest.split(|c: char| c == ' ' || c == '"').next().unwrap_or("");
+        if !app.is_empty() {
+            return format!("pwa:{}", app.to_lowercase());
+        }
     }
     // A Win32 app usually sets its app id on the process, not on its windows (Discord, Telegram, Slack): the notification
     // counters are matched by that id too.
@@ -1475,6 +1494,24 @@ unsafe fn win_aumid(h: HWND) -> String {
     let ok = GetApplicationUserModelId(p, &mut len, buf.as_mut_ptr()) == 0;
     CloseHandle(p);
     if ok { wstr_of(&buf).to_lowercase() } else { String::new() }
+}
+
+/// The icon a button shows: for a running Chromium PWA its own window icon (the pin's shortcut icon is the browser's).
+unsafe fn button_icon(b: &Btn) -> HICON {
+    if let Some(p) = b.pin {
+        let (ic, pwa) = PINS.with_borrow(|pins| pins.get(p).map(|x| (x.icon, x.args.contains("--app-id="))).unwrap_or((null_mut(), false)));
+        if pwa {
+            if let Some(&w) = b.wins.first() {
+                let wi = win_meta(w).1;
+                if !wi.is_null() {
+                    return wi;
+                }
+            }
+        }
+        ic
+    } else {
+        b.icon
+    }
 }
 
 /// Taskbar pins the user removed from our bar: Windows still lists them in `FavoritesResolve`, they must not come back.
@@ -2688,10 +2725,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
                 draw_start_logo(dc, cx, mid, th, tp);
                 continue;
             }
-            let ic = match b.pin {
-                Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)),
-                None => b.icon,
-            };
+            let ic = button_icon(b);
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
             let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
             let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
@@ -3008,10 +3042,7 @@ unsafe fn paint(hwnd: HWND) {
                 draw_start_logo(dc, cx, mid, th, tp);
                 continue;
             }
-            let ic = match b.pin {
-                Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)),
-                None => b.icon,
-            };
+            let ic = button_icon(b);
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
             let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
             // squeezes on click, grows in when new, lifts a pixel on hover

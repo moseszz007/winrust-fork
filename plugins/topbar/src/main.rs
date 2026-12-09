@@ -1603,6 +1603,9 @@ fn refresh_buttons() {
         let pin = PINS.with_borrow(|p| {
             let mine: Vec<usize> = (0..p.len()).filter(|&i| !p[i].target.is_empty() && p[i].target == exe).collect();
             let id = unsafe { win_meta(w).0 };
+            if let Some(i) = (0..p.len()).find(|&i| pwa_pin_matches(&p[i], &exe, w)) {
+                return Some(i);
+            }
             if mine.is_empty() {
                 return (0..p.len()).find(|&i| pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, &exe, &id));
             }
@@ -1694,19 +1697,20 @@ thread_local! {
 }
 const META_TTL: u64 = 4000;
 
-/// Unread count some apps put at the start of the window title ("(3) WhatsApp"); None if there is none. Only the leading
-/// form is used: a number in brackets at the end is often just part of a page or document title (browsers, editors).
-unsafe fn title_count(w: HWND) -> Option<u32> {
+unsafe fn window_title(w: HWND) -> String {
     let len = GetWindowTextLengthW(w);
     if len <= 0 {
-        return None;
+        return String::new();
     }
     let mut buf = vec![0u16; len as usize + 1];
     let n = GetWindowTextW(w, buf.as_mut_ptr(), len + 1);
-    if n <= 0 {
-        return None;
-    }
-    let s = String::from_utf16_lossy(&buf[..n as usize]);
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Unread count some apps put at the start of the window title ("(3) WhatsApp"); None if there is none. Only the leading
+/// form is used: a number in brackets at the end is often just part of a page or document title (browsers, editors).
+unsafe fn title_count(w: HWND) -> Option<u32> {
+    let s = window_title(w);
     let rest = s.trim_start().strip_prefix('(')?;
     let (inside, tail) = rest.split_once(')')?;
     if !tail.is_empty() && !tail.starts_with(' ') {
@@ -1714,6 +1718,21 @@ unsafe fn title_count(w: HWND) -> Option<u32> {
     }
     let d: String = inside.chars().take_while(|c| c.is_ascii_digit()).collect();
     d.parse::<u32>().ok().filter(|v| (1..=999).contains(v))
+}
+
+/// A pinned web app (a Chrome/Edge/Vivaldi shortcut whose target is the browser's proxy exe with `--app-id=`): its window
+/// runs the browser exe itself, so the target of the pin never equals it. The window title starts with the shortcut's name.
+fn pwa_pin_matches(p: &Pin, exe: &str, w: HWND) -> bool {
+    if !p.args.to_lowercase().contains("--app-id=") {
+        return false;
+    }
+    let dir = |s: &str| s.rsplit_once('\\').map(|(d, _)| d.to_lowercase()).unwrap_or_default();
+    let (td, ed) = (dir(&p.target), dir(exe));
+    if td.is_empty() || td != ed {
+        return false;
+    }
+    let name = std::path::Path::new(&wstr_of(&p.lnk)).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    !name.is_empty() && unsafe { window_title(w) }.to_lowercase().contains(&name)
 }
 
 unsafe fn win_meta(w: HWND) -> (String, HICON) {
@@ -2806,6 +2825,28 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
     fonts
 }
 
+thread_local! {
+    static BADGE_FONT: Cell<(HFONT, u32)> = const { Cell::new((null_mut(), 0)) };
+}
+
+/// The font of the number in an unread circle: bold, small enough for two digits inside it.
+unsafe fn badge_font() -> HFONT {
+    let key = SCALE.get().to_bits();
+    BADGE_FONT.with(|c| {
+        let (f, k) = c.get();
+        if !f.is_null() && k == key {
+            return f;
+        }
+        if !f.is_null() {
+            DeleteObject(f);
+        }
+        let face = wide(ui_face());
+        let nf = CreateFontW(-sc(8), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        c.set((nf, key));
+        nf
+    })
+}
+
 /// Repaints the bar (an unread counter changed).
 pub(crate) fn invalidate_bar() {
     let h = BAR.load(Relaxed) as HWND;
@@ -2901,11 +2942,13 @@ unsafe fn paint(hwnd: HWND) {
             }
             let n = badges::count(&b.aumid).unwrap_or(0).max(b.unread);
             if n > 0 {
-                // the red circle with the number of unread notifications, top right of the icon
-                let d = sc(14).min(l.bw - sc(2));
-                let br = RECT { left: x + l.bw - d - sc(1), top: top + sc(1), right: x + l.bw - sc(1), bottom: top + sc(1) + d };
+                // the red circle with the number of unread notifications, kept inside the button and the bar
+                let d = sc(13).min(l.bw - sc(2)).min(h - sc(2)).max(sc(9));
+                let left = (x + l.bw - d - sc(1)).max(x + sc(1));
+                let btop = (top + sc(1)).min(h - d - sc(1)).max(sc(1));
+                let br = RECT { left, top: btop, right: left + d, bottom: btop + d };
                 fill(dc, br, rgb(196, 43, 28), d);
-                SelectObject(dc, f_small);
+                SelectObject(dc, badge_font());
                 let t = if n > 99 { "99".to_string() } else { n.to_string() };
                 text(dc, &t, br, rgb(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 SelectObject(dc, f_txt);

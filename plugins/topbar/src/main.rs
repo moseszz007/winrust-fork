@@ -340,7 +340,17 @@ fn bar_h() -> i32 {
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 fn sys_w() -> i32 {
-    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 }) + wl_w()
+    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 }) + wl_len()
+}
+
+/// The battery chips: a row on the horizontal bar, a column on a side bar.
+fn wl_len() -> i32 {
+    if vert() {
+        let n = wireless::devices().len() as i32;
+        if n == 0 { 0 } else { sc(4) + n * sc(30) }
+    } else {
+        wl_w()
+    }
 }
 
 /// The battery chips of BatteryHub's devices: one per device, "" when there are none.
@@ -2116,7 +2126,7 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         return power_keys().get(((x - l.power.0) / sc(32)) as usize).copied().unwrap_or(NONE);
     }
     if x >= l.sys.0 {
-        let wl = wl_w();
+        let wl = wl_len();
         let d0 = x - l.sys.0;
         if wl > 0 && d0 < wl {
             return WL_I;
@@ -2688,6 +2698,17 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             if !ic.is_null() {
                 DrawIconEx(dc, cx - isz / 2, mid - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
+            if let Some(n) = badges::count(&b.aumid, &b.exe) {
+                let d = sc(13).min(cr.right - sc(4)).max(sc(9));
+                let left = ((cx + isz / 2) - d + sc(1)).clamp(sc(1), (cr.right - d - sc(1)).max(sc(1)));
+                let btop = (mid - isz / 2 - sc(2)).max(sc(1));
+                let br = RECT { left, top: btop, right: left + d, bottom: btop + d };
+                fill(dc, br, rgb(196, 43, 28), d);
+                SelectObject(dc, badge_font());
+                let t = if n > 99 { "99".to_string() } else { n.to_string() };
+                text(dc, &t, br, rgb(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                SelectObject(dc, f_txt);
+            }
             if !b.wins.is_empty() {
                 // the running-app pill stands on the edge facing the screen's border
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
@@ -2719,14 +2740,37 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     });
 
     paint_power(dc, &l, hot, f_glyph, cell);
-    glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
-    let grp = cell(l.sys.0 + sc(SYS_LANG + 2), l.sys.1 - l.sys.0 - sc(SYS_LANG + 2));
+    let wl = wl_len();
+    if wl > 0 {
+        let area = cell(l.sys.0, wl);
+        glow(dc, WL_I, hot == WL_I, area, pal().bg, pal().hover, sc(8));
+        let mut y = l.sys.0 + sc(2);
+        for d in wireless::devices() {
+            let pct = format!("{}%", d.pct);
+            let col = if d.charging { GOOD } else if d.pct <= 15 { BAD } else if d.pct <= 40 { rgb(255, 185, 0) } else { pal().text };
+            let glyph = match d.kind {
+                wireless::Kind::Headset => "\u{E7F6}",
+                wireless::Kind::Mouse => "\u{E962}",
+                wireless::Kind::Keyboard => "\u{E765}",
+                wireless::Kind::Other => "\u{E83F}",
+            };
+            SelectObject(dc, dev_font(icon_sc(12)));
+            text(dc, glyph, RECT { left: cr.left + sc(2), top: y, right: cr.right - sc(2), bottom: y + sc(16) }, col, DT_CENTER);
+            SelectObject(dc, f_small);
+            text(dc, &pct, RECT { left: cr.left, top: y + sc(14), right: cr.right, bottom: y + sc(30) }, col, DT_CENTER);
+            y += sc(30);
+        }
+        SelectObject(dc, f_txt);
+    }
+    let base = l.sys.0 + wl;
+    glow(dc, LANG, hot == LANG, cell(base, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
+    let grp = cell(base + sc(SYS_LANG + 2), l.sys.1 - base - sc(SYS_LANG + 2));
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
-    text(dc, &lang_name(), cell(l.sys.0, sc(SYS_LANG)), pal().text, DT_CENTER);
-    let y0 = l.sys.0 + sc(SYS_LANG);
+    text(dc, &lang_name(), cell(base, sc(SYS_LANG)), pal().text, DT_CENTER);
+    let y0 = base + sc(SYS_LANG);
     net_icon(dc, cx, y0 + sc(SYS_WIFI) / 2, icon_sc(17), f_glyph);
     SelectObject(dc, f_glyph);
     let (vol, muted) = VOL.get();

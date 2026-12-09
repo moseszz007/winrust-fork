@@ -226,7 +226,7 @@ pub fn load_apps() {
         v.push((name.to_string(), wide(&format!(r"{sys}\System32\{file}"))));
     }
     sort_apps(&mut v);
-    v.dedup_by(|a, b| a.0.to_lowercase() == b.0.to_lowercase());
+    v.dedup_by(|a, b| a.1 == b.1);
     // a row for every Start menu folder with several apps in it (#273): "group:<folder>" opens and closes it
     let mut count = std::collections::BTreeMap::<String, u32>::new();
     v.iter().filter_map(|a| group_of(&wstr(&a.1)).map(str::to_string)).for_each(|g| *count.entry(g).or_default() += 1);
@@ -495,13 +495,31 @@ fn filtered() -> Vec<usize> {
     }
     // typed in the wrong layout: those matches come after the direct ones
     let fq = flip_layout(&q);
+    // a folder matched by its Russian label or by its on-disk English name brings the apps inside it (#localized folders)
+    let mut groups_hit: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for a in apps.iter() {
+        let path = wstr(&a.1);
+        let (label, disk) = if let Some(g) = path.strip_prefix(GROUP) {
+            (folder_label(g).to_lowercase(), g.to_lowercase())
+        } else if let Some(g) = group_of(&path) {
+            (folder_label(g).to_lowercase(), g.to_lowercase())
+        } else {
+            continue;
+        };
+        if score(&label, &q).is_some() || score(&label, &fq).is_some() || score(&disk, &q).is_some() || score(&disk, &fq).is_some() {
+            groups_hit.insert(disk);
+        }
+    }
     let mut v: Vec<(u8, u32, usize)> = apps
         .iter()
         .enumerate()
         .filter(|(_, a)| !wstr(&a.1).starts_with(GROUP))
         .filter_map(|(i, a)| {
+            let path = wstr(&a.1);
             let n = a.0.to_lowercase();
-            let s = score(&n, &q).or_else(|| score(&n, &fq).map(|s| s + 4))?;
+            let direct = score(&n, &q).or_else(|| score(&n, &fq).map(|s| s + 4));
+            let via_group = group_of(&path).filter(|g| groups_hit.contains(*g)).map(|_| 5u8);
+            let s = direct.or(via_group)?;
             Some((s, u32::MAX - uses(&n), i))
         })
         .collect();

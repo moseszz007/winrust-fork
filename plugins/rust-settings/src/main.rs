@@ -106,6 +106,40 @@ enum Op {
 /// The languages the drop-down offers, in the order it shows them.
 const LANGS: [winrust_common::Lang; 6] = [winrust_common::Lang::En, winrust_common::Lang::Ru, winrust_common::Lang::Ja, winrust_common::Lang::Pt, winrust_common::Lang::Zh, winrust_common::Lang::Cs];
 
+/// The version this WinRust copy installed (written by the installer next to WinRust.exe).
+fn winrust_version() -> String {
+    std::env::var_os("ProgramFiles")
+        .map(|p| std::path::PathBuf::from(p).join(r"WinRust\version.txt"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| s.trim().trim_start_matches('v').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+/// About → Automatic updates: the updater task stays, but it skips its check while this file exists.
+fn update_flag() -> Option<std::path::PathBuf> {
+    std::env::var_os("ProgramData").map(|p| std::path::PathBuf::from(p).join(r"WinRust\no-update.txt"))
+}
+
+fn update_disabled() -> bool {
+    update_flag().is_some_and(|p| p.is_file())
+}
+
+/// Turns automatic updates off or on; returns the new "off" state.
+fn toggle_updates() -> bool {
+    let Some(p) = update_flag() else { return false };
+    if p.is_file() {
+        let _ = std::fs::remove_file(&p);
+        false
+    } else {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&p, "1\n");
+        true
+    }
+}
+
 fn lang_text() -> String {
     lang!().name().to_string()
 }
@@ -124,6 +158,7 @@ enum Cmd {
     Check,
     Install,
     Wallpaper,
+    UpdateToggle,
 }
 
 const CONFIRM_SECS: u32 = 15;
@@ -795,6 +830,9 @@ fn pages() -> Vec<Page> {
                 Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版").into(), os_name(&reg("ProductName"), build)),
                 Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本").into(), reg("DisplayVersion")),
                 Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本").into(), reg("CurrentBuild")),
+                head("WinRust"),
+                Row::Info(t!("Версия WinRust", "WinRust version", ja: "WinRust のバージョン", pt: "Versão do WinRust", zh: "WinRust 版本").into(), winrust_version()),
+                Row::Item(t!("Автоматические обновления", "Automatic updates", ja: "自動更新", pt: "Atualizações automáticas", zh: "自动更新").into(), if update_disabled() { t!("Выключены", "Off", ja: "オフ", pt: "Desativadas", zh: "已关闭").into() } else { t!("Включены", "On", ja: "オン", pt: "Ativadas", zh: "已开启").into() }, Cmd::UpdateToggle),
             ],
         },
     ]
@@ -1540,6 +1578,15 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     }
                     Cmd::AppsSort => {
                         BY_DATE.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+                        ping();
+                    }
+                    Cmd::UpdateToggle => {
+                        let off = toggle_updates();
+                        say(if off {
+                            t!("Автоматические обновления WinRust выключены", "WinRust automatic updates are off", ja: "WinRust の自動更新をオフにしました", pt: "Atualizações automáticas do WinRust desativadas", zh: "WinRust 自动更新已关闭").into()
+                        } else {
+                            t!("Автоматические обновления WinRust включены", "WinRust automatic updates are on", ja: "WinRust の自動更新をオンにしました", pt: "Atualizações automáticas do WinRust ativadas", zh: "WinRust 自动更新已开启").into()
+                        });
                         ping();
                     }
                     Cmd::Install => {

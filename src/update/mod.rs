@@ -66,6 +66,11 @@ fn sweep() {
 
 /// `autoupdate`: one check. Each file is on its own: a failed download leaves the others updated and itself as it was.
 pub(crate) fn autoupdate() -> Result<String, String> {
+    // About → "Automatic updates" off: the scheduled task still runs, it just does nothing
+    if home().join("no-update.txt").is_file() {
+        log("autoupdate: disabled");
+        return Ok("disabled".into());
+    }
     sweep();
     let work = home().join("update"); // under Program Files: a normal user cannot swap a file between check and copy
     let _ = fs::remove_dir_all(&work);
@@ -203,6 +208,9 @@ fn enable() -> Result<(), String> {
         put(&me, &self_exe())?;
     }
     let exe = self_exe().display().to_string();
+    // the version this copy carries: the updater compares it with the latest release, and from_self() with its own
+    let _ = fs::write(home().join("version.txt"), current());
+    let _ = fs::write(home().join("plugins.txt"), current());
     let uninstall = format!("\"{exe}\" rollback --yes");
     let vals = [("DisplayName", "REG_SZ", "WinRust"), ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")), ("Publisher", "REG_SZ", "Lemxy"), ("DisplayIcon", "REG_SZ", &exe), ("UninstallString", "REG_SZ", &uninstall), ("NoModify", "REG_DWORD", "1"), ("NoRepair", "REG_DWORD", "1")];
     for (name, kind, data) in vals {

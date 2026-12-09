@@ -64,7 +64,7 @@ pub fn devices() -> Vec<Dev> {
 
 fn read(t: u64) -> Vec<Dev> {
     let Some(path) = history() else { return vec![] };
-    let Ok(text) = std::fs::read_to_string(path) else { return vec![] };
+    let Some(text) = read_tail(&path, 512 * 1024) else { return vec![] };
     let meta = metadata();
     let mut last: HashMap<String, (u64, i32, bool)> = HashMap::new();
     for line in text.lines() {
@@ -255,6 +255,38 @@ fn metadata() -> HashMap<String, (Kind, String)> {
     META.lock().unwrap().as_ref().map(|(_, l)| l.clone()).unwrap_or_default()
 }
 
+/// The last `max` bytes of a text file, without a partial first line: the history grows forever and only its tail matters.
+fn read_tail(path: &std::path::Path, max: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(max);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    f.take(max + 1).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf).to_string();
+    Some(if start > 0 { text.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string()) } else { text })
+}
+
+/// Runs BatteryHub's `--json` with a deadline: a hung poll must not leave the metadata worker busy forever.
+fn run_json(exe: &std::path::Path) -> Option<String> {
+    use std::{process::{Command, Stdio}, time::Instant};
+    let mut child = Command::new(exe).arg("--json").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
 fn snapshot() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join(r"WirelessBattery\status.json"))
 }
@@ -270,9 +302,9 @@ fn load_meta() -> HashMap<String, (Kind, String)> {
     }
     let exe = std::env::var_os("ProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"Wireless Battery\BatteryHub.exe"));
     let Some(exe) = exe.filter(|p| p.is_file()) else { return HashMap::new() };
-    match std::process::Command::new(exe).arg("--json").output() {
-        Ok(out) => parse_meta(&String::from_utf8_lossy(&out.stdout)),
-        Err(_) => HashMap::new(),
+    match run_json(&exe) {
+        Some(out) => parse_meta(&out),
+        None => HashMap::new(),
     }
 }
 

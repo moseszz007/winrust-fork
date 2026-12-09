@@ -2497,9 +2497,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 Kind::Quick => {}
                 Kind::Start => {
                     let f = filtered();
-                    let mut cr: RECT = zeroed();
-                    GetClientRect(hw, &mut cr);
-                    let (pins, _, rows) = start_layout(&f, cr.right, cr.bottom);
+                    let (sw, sh) = size(Kind::Start);
+                    let (pins, _, rows) = start_layout(&f, sw, sh);
                     let max = f.len().saturating_sub(pins).saturating_sub(rows as usize);
                     SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(max) });
                 }
@@ -2514,9 +2513,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let s = if wp == VK_DOWN as usize { (SEL.get() + 1).min(n - 1) } else { SEL.get().saturating_sub(1) };
                 SEL.set(s);
                 let f = filtered();
-                let mut cr: RECT = zeroed();
-                GetClientRect(hw, &mut cr);
-                let (pins, _, rows) = start_layout(&f, cr.right, cr.bottom);
+                let (sw, sh) = size(Kind::Start);
+                let (pins, _, rows) = start_layout(&f, sw, sh);
                 if s < pins {
                     SCROLL.set(0);
                 } else {

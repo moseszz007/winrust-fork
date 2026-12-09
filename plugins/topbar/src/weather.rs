@@ -209,14 +209,17 @@ unsafe fn sun(dc: HDC, cx: i32, cy: i32, r: i32, col: u32) {
     lines(dc, &segs, col, sc(1).max(1));
 }
 
-/// Two bumps and a base bar.
+/// A flat bottom with two bumps on it.
 unsafe fn cloud(dc: HDC, l: i32, t: i32, w: i32, h: i32, col: u32) {
-    let base = h * 2 / 3;
-    fill(dc, RECT { left: l, top: t + h - base, right: l + w, bottom: t + h }, col, base);
-    let d1 = h * 2 / 3;
-    fill(dc, RECT { left: l + w / 8, top: t + h / 2 - d1 / 2, right: l + w / 8 + d1, bottom: t + h / 2 + d1 / 2 }, col, d1);
-    let d2 = h;
-    fill(dc, RECT { left: l + w / 2 - sc(1), top: t, right: l + w / 2 + d2 - sc(1), bottom: t + d2 }, col, d2);
+    let base = (h * 5 + 9) / 10; // a little over half: the flat bottom
+    let by = t + h - base;
+    fill(dc, RECT { left: l, top: by, right: l + w, bottom: t + h }, col, base);
+    let d1 = (h * 11 + 19) / 20; // the small left bump
+    let c1 = (l + w * 3 / 10, by);
+    fill(dc, RECT { left: c1.0 - d1 / 2, top: c1.1 - d1 / 2, right: c1.0 + d1 / 2, bottom: c1.1 + d1 / 2 }, col, d1);
+    let d2 = (h * 17 + 19) / 20; // the big right bump
+    let c2 = (l + w * 3 / 5, by - d2 / 6);
+    fill(dc, RECT { left: c2.0 - d2 / 2, top: c2.1 - d2 / 2, right: c2.0 + d2 / 2, bottom: c2.1 + d2 / 2 }, col, d2);
 }
 
 /// Three short slanted drops.

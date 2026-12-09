@@ -499,15 +499,16 @@ fn filtered() -> Vec<usize> {
     let mut groups_hit: std::collections::HashSet<String> = std::collections::HashSet::new();
     for a in apps.iter() {
         let path = wstr(&a.1);
-        let (label, disk) = if let Some(g) = path.strip_prefix(GROUP) {
-            (folder_label(g).to_lowercase(), g.to_lowercase())
+        let (orig, label) = if let Some(g) = path.strip_prefix(GROUP) {
+            (g.to_string(), folder_label(g).to_lowercase())
         } else if let Some(g) = group_of(&path) {
-            (folder_label(g).to_lowercase(), g.to_lowercase())
+            (g.to_string(), folder_label(g).to_lowercase())
         } else {
             continue;
         };
+        let disk = orig.to_lowercase();
         if score(&label, &q).is_some() || score(&label, &fq).is_some() || score(&disk, &q).is_some() || score(&disk, &fq).is_some() {
-            groups_hit.insert(disk);
+            groups_hit.insert(orig);
         }
     }
     let mut v: Vec<(u8, u32, usize)> = apps

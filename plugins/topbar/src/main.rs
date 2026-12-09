@@ -58,9 +58,7 @@ use windows_sys::Win32::{
             FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
             GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias,
             GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipFillEllipse, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, UnitPixel,
-            GdipCreateBitmapFromHICON, GdipDisposeImage, GdipDrawImageRectI, GdipSetInterpolationMode,
-            GpBitmap, GpImage, InterpolationModeHighQualityBicubic,
-        },
+                    },
     },
     NetworkManagement::WiFi::*,
     System::{
@@ -486,7 +484,7 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     }
                     if !ti.icon.is_null() {
                         // 16 logical px, the small-icon size apps make theirs for: any other size gets resampled and blurs
-                        draw_icon(dc, x + sc(19) - sc(16) / 2, y + sc(18) - sc(16) / 2, ti.icon, sc(16));
+                        DrawIconEx(dc, x + sc(19) - sc(16) / 2, y + sc(18) - sc(16) / 2, ti.icon, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
                     }
                 }
             });
@@ -1317,50 +1315,6 @@ unsafe fn item_icon(path: &str, px: i32) -> HICON {
 
 thread_local! {
     static EXE_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new()); // crisp icons of running apps, by exe
-}
-
-/// Draws `icon` at `px` with smooth edges. DrawIconEx squeezes icons with nearest colours, so a 32 px icon on a 16 px
-/// tray slot or a shrinking button looks blocky; those go through GDI+ straight onto the target instead of through a
-/// scaled HICON (GdipCreateHICONFromBitmap writes an opaque mask, which showed as a black square on transparent icons).
-unsafe fn draw_icon(dc: HDC, x: i32, y: i32, icon: HICON, px: i32) {
-    if icon.is_null() || px <= 0 {
-        return;
-    }
-    let mut ii: ICONINFO = zeroed();
-    let mut own = 0;
-    if GetIconInfo(icon, &mut ii) != 0 {
-        let mut bm: BITMAP = zeroed();
-        if !ii.hbmColor.is_null() && GetObjectW(ii.hbmColor, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) != 0 {
-            own = bm.bmWidth;
-        }
-        if !ii.hbmColor.is_null() {
-            DeleteObject(ii.hbmColor);
-        }
-        if !ii.hbmMask.is_null() {
-            DeleteObject(ii.hbmMask);
-        }
-    }
-    if own == 0 || own == px {
-        DrawIconEx(dc, x, y, icon, px, px, 0, null_mut(), DI_NORMAL);
-        return;
-    }
-    let mut src: *mut GpBitmap = null_mut();
-    if GdipCreateBitmapFromHICON(icon, &mut src) != 0 || src.is_null() {
-        DrawIconEx(dc, x, y, icon, px, px, 0, null_mut(), DI_NORMAL);
-        return;
-    }
-    let mut g: *mut GpGraphics = null_mut();
-    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
-        GdipDisposeImage(src as *mut GpImage);
-        DrawIconEx(dc, x, y, icon, px, px, 0, null_mut(), DI_NORMAL);
-        return;
-    }
-    GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
-    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-    GdipDrawImageRectI(g, src as *mut GpImage, x, y, px, px);
-    GdipDeleteGraphics(g);
-    GdipDisposeImage(src as *mut GpImage);
 }
 
 /// Recreate cached app icons after the size changes so they remain crisp.
@@ -2425,7 +2379,6 @@ unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i3
 
 thread_local! {
     static PRESS: Cell<(i32, u64)> = const { Cell::new((i32::MIN, 0)) }; // last clicked element and when
-    static SEEN: RefCell<HashMap<isize, u64>> = RefCell::new(HashMap::new()); // when each taskbar button first showed
 }
 
 /// Marks `key` as just clicked / dropped on: its highlight flashes and its icon squeezes for a moment.
@@ -2442,23 +2395,6 @@ unsafe fn press_t(key: i32) -> f32 {
     }
     BUSY.set(true);
     (1.0 - t) * (1.0 - t)
-}
-
-/// 0..1 over 260 ms after a taskbar button first appears: new windows pop in instead of snapping into place.
-unsafe fn appear(key: isize) -> f32 {
-    let now = now_ms();
-    let t0 = SEEN.with_borrow_mut(|m| {
-        if m.len() > 512 {
-            m.clear(); // shortcut: closed windows are never pruned one by one; a clear only replays the pop-in
-        }
-        *m.entry(key).or_insert(now)
-    });
-    let t = now.saturating_sub(t0) as f32 / 260.0;
-    if t >= 1.0 {
-        return 1.0;
-    }
-    BUSY.set(true);
-    ease(t)
 }
 
 /// How far the bar sits below its place: it rises in at start and drops out of the way (and back) when a fullscreen
@@ -2922,10 +2858,10 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             }
             let ic = button_icon(b);
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
-            let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
-            let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
+            // no icon squeeze on click or first show: a smaller draw of a 24 px icon is a blurry (and, on some icons, black-cornered) copy
+            let isz = icon_px().min(l.bw - sc(6));
             if !ic.is_null() {
-                draw_icon(dc, cx - isz / 2, mid - isz / 2, ic, isz);
+                DrawIconEx(dc, cx - isz / 2, mid - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
             if let Some(n) = badges::count(&b.aumid, &b.exe) {
                 let d = sc(13).min(cr.right - sc(4)).max(sc(9));
@@ -2963,7 +2899,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(y, sc(24)), pal().bg, pal().hover, sc(8));
             if !ti.icon.is_null() {
                 let size = icon_sc(16);
-                draw_icon(dc, cx - size / 2, y + (sc(24) - size) / 2, ti.icon, size);
+                DrawIconEx(dc, cx - size / 2, y + (sc(24) - size) / 2, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
             }
         }
     });
@@ -3239,11 +3175,10 @@ unsafe fn paint(hwnd: HWND) {
             }
             let ic = button_icon(b);
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
-            let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
-            // squeezes on click, grows in when new, lifts a pixel on hover
-            let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
+            // no icon squeeze on click: a smaller draw of a 24 px icon is a blurry (and, on some icons, black-cornered) copy
+            let isz = icon_px().min(l.bw - sc(6));
             if !ic.is_null() {
-                draw_icon(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz);
+                DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
             if let Some(n) = badges::count(&b.aumid, &b.exe) {
                 // the red circle with the number of unread notifications, kept inside the button and the bar
@@ -3290,7 +3225,7 @@ unsafe fn paint(hwnd: HWND) {
             glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(x, sc(24)), pal().bg, pal().hover, sc(8));
             if !ti.icon.is_null() {
                 let size = icon_sc(16);
-                draw_icon(dc, x + (sc(24) - size) / 2, mid - size / 2, ti.icon, size);
+                DrawIconEx(dc, x + (sc(24) - size) / 2, mid - size / 2, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
             }
         }
     });

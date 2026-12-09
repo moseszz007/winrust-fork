@@ -193,7 +193,7 @@ pub fn load_apps() {
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
                 if !name.to_lowercase().contains("uninstall") {
-                    out.push((name, wide(&p.to_string_lossy())));
+                    out.push((folder_label(&name).to_string(), wide(&p.to_string_lossy())));
                 }
             }
         }
@@ -208,8 +208,9 @@ pub fn load_apps() {
     let have: std::collections::HashSet<String> = v.iter().map(|a| a.0.to_lowercase()).collect();
     for (name, id) in apps_folder() {
         let ok = id.contains('!') || id.to_lowercase().ends_with(".exe") || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
-        if ok && !have.contains(&name.to_lowercase()) && !name.to_lowercase().contains("uninstall") {
-            v.push((name, wide(&format!(r"shell:AppsFolder\{id}"))));
+        let label = folder_label(&name).to_string();
+        if ok && !have.contains(&label.to_lowercase()) && !name.to_lowercase().contains("uninstall") {
+            v.push((label, wide(&format!(r"shell:AppsFolder\{id}"))));
         }
     }
     // the classic panels Windows' own search finds and neither list above has (#307)
@@ -223,18 +224,27 @@ pub fn load_apps() {
     ] {
         v.push((name.to_string(), wide(&format!(r"{sys}\System32\{file}"))));
     }
-    v.sort_by_key(|a| a.0.to_lowercase());
-    v.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    sort_apps(&mut v);
+    v.dedup_by(|a, b| a.0.to_lowercase() == b.0.to_lowercase());
     // a row for every Start menu folder with several apps in it (#273): "group:<folder>" opens and closes it
     let mut count = std::collections::BTreeMap::<String, u32>::new();
     v.iter().filter_map(|a| group_of(&wstr(&a.1)).map(str::to_string)).for_each(|g| *count.entry(g).or_default() += 1);
     v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); (folder_label(&g).to_string(), id) }));
-    v.sort_by_key(|a| a.0.to_lowercase());
+    sort_apps(&mut v);
     *APPS.lock().unwrap() = v;
 }
 
 const GROUP: &str = "group:";
 static OPEN_GROUP: Mutex<String> = Mutex::new(String::new());
+
+/// Sorts like Explorer: locale-aware and with numbers in their natural order, so Russian folder names sit between the
+/// Latin ones instead of after them.
+fn sort_apps(v: &mut [(String, Vec<u16>)]) {
+    v.sort_by(|a, b| {
+        let (wa, wb) = (wide(&a.0), wide(&b.0));
+        unsafe { windows::Win32::UI::Shell::StrCmpLogicalW(windows::core::PCWSTR(wa.as_ptr()), windows::core::PCWSTR(wb.as_ptr())) }.cmp(&0)
+    });
+}
 
 /// The Start menu folder a shortcut sits in (the first one below "Programs").
 fn group_of(path: &str) -> Option<&str> {

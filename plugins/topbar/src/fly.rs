@@ -1707,8 +1707,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
     SetBkMode(dc, TRANSPARENT as i32);
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 12, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
-    let (f_semi, f_head, f_gs, f_label) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600));
+    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
+    // one weight for the body text, semibold only for section titles: a 600 face at 12 px reads as cramped and blotchy
+    let (f_semi, f_head, f_gs, f_label) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 400));
     let card = card();
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
@@ -2255,11 +2256,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let (pins, ly, _rows) = start_layout(&f, w, h);
             let q_empty = q.is_empty();
             if q_empty {
-                SelectObject(dc, f_label);
+                SelectObject(dc, f_semi);
                 if pins > 0 {
-                    text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 60, w - 24, 82), pal().dim, DT_LEFT);
+                    text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 58, w - 24, 82), pal().text, DT_LEFT);
                 }
-                text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().dim, DT_LEFT);
+                text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
                 SelectObject(dc, f_txt);
             }
             if f.is_empty() {
@@ -2315,6 +2316,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                                 if let Some(c) = letter(i) {
                                     text(dc, &c.to_string(), RECT { left: rc.left + sc(10), right: rc.left + sc(34), ..*rc }, pal().dim, DT_LEFT);
                                 }
+                                SelectObject(dc, f_txt); // the row's own name must not inherit the rail's face
                             }
                         } else if folder.is_some() {
                             fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.09), 0);

@@ -1240,6 +1240,7 @@ pub fn toggle(k: Kind) {
             Kind::Quick => {
                 read_brightness();
                 read_nets();
+                crate::audio::refresh();
                 crate::quick::refresh();
             }
             Kind::Cal => crate::notif::refresh(),

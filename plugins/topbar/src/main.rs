@@ -2917,11 +2917,11 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
     fonts.iter().filter(|f| !f.is_null()).for_each(|&f| {
         DeleteObject(f);
     });
-    let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
-    let sface = wide(winrust_common::style::small_face());
+    let (gface, sface) = (wide(winrust_common::style::icon_face()), wide(winrust_common::style::small_face()));
+    let (semi_face, semi_w) = winrust_common::style::ui_face_for(600);
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 6, 0, f.as_ptr());
     let icon_px = (16.0 * icon_size as f32 / 100.0).round() as i32;
-    let fonts = [font(&face, 13 * pct / 100, 400), font(&sface, 12 * pct / 100, 400), font(&gface, icon_px, 400), font(&face, 13 * pct / 100, 600)];
+    let fonts = [font(&wide(ui_face()), 13 * pct / 100, 400), font(&sface, 12 * pct / 100, 400), font(&gface, icon_px, 400), font(&wide(semi_face), 13 * pct / 100, semi_w)];
     FONTS.set((fonts, key));
     fonts
 }
@@ -2941,8 +2941,8 @@ unsafe fn badge_font() -> HFONT {
         if !f.is_null() {
             DeleteObject(f);
         }
-        let face = wide(ui_face());
-        let nf = CreateFontW(-sc(8), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 6, 0, face.as_ptr());
+        let (face, w) = winrust_common::style::ui_face_for(700);
+        let nf = CreateFontW(-sc(8), 0, 0, 0, w, 0, 0, 0, 1, 0, 0, 6, 0, wide(face).as_ptr());
         c.set((nf, key));
         nf
     })

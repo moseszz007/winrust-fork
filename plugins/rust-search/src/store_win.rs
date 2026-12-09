@@ -246,9 +246,11 @@ unsafe fn load(h: HWND) {
 
 unsafe fn restyle(h: HWND) {
     let scale = ss(|s| s.scale);
-    let font = |px: i32, weight: i32, face: &str| CreateFontW(-((px as f32 * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, CLEARTYPE_QUALITY as _, 0, wide(face).as_ptr()) as isize;
+    let font = |px: i32, weight: i32, face: &str| CreateFontW(-((px as f32 * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, 6, 0, wide(face).as_ptr()) as isize;
     let (face, icons) = (ui_face(), winrust_common::style::icon_face());
-    let fonts = vec![font(30, 700, face), font(17, 600, face), font(13, 400, face), font(12, 400, face), font(24, 400, icons), font(13, 400, icons), font(13, 600, face)];
+    let (semi, semi_w) = winrust_common::style::ui_face_for(600);
+    let (bold, bold_w) = winrust_common::style::ui_face_for(700);
+    let fonts = vec![font(30, bold_w, bold), font(17, semi_w, semi), font(13, 400, face), font(12, 400, face), font(24, 400, icons), font(13, 400, icons), font(13, semi_w, semi)];
     for f in ss(|s| std::mem::replace(&mut s.fonts, fonts)) {
         DeleteObject(f as _);
     }

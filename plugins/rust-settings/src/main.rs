@@ -1030,9 +1030,14 @@ fn refresh_fonts() {
         if a.fonts[0] != 0 && a.mono == mono {
             return;
         }
-        let font = |h: f32, w: i32, face: &str| unsafe { CreateFontW(-((h * a.dpi as f32 / 96.0).round() as i32), 0, 0, 0, w, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr()) as isize };
-        let (face, icons) = (winrust_common::style::ui_face(), winrust_common::style::icon_face());
-        let new = [font(14.5, 400, face), font(28.0, 600, face), font(16.0, 400, icons), font(12.0, 400, face), font(12.5, 600, face), font(13.0, 400, icons)];
+        // weight-aware: Segoe UI Variable fakes bold in GDI, so semibold/bold use the static Segoe faces
+        let font = |h: f32, w: i32, face: &str| unsafe { CreateFontW(-((h * a.dpi as f32 / 96.0).round() as i32), 0, 0, 0, w, 0, 0, 0, 1, 0, 0, 6, 0, wide(face).as_ptr()) as isize };
+        let font_w = |h: f32, w: i32| {
+            let (face, w) = winrust_common::style::ui_face_for(w);
+            font(h, w, face)
+        };
+        let icons = winrust_common::style::icon_face();
+        let new = [font_w(14.5, 400), font_w(28.0, 600), font(16.0, 400, icons), font_w(12.0, 400), font_w(13.0, 600), font(13.0, 400, icons)];
         for f in a.fonts.into_iter().filter(|&f| f != 0) {
             unsafe { DeleteObject(f as _) };
         }

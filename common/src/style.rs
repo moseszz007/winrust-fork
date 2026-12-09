@@ -655,6 +655,24 @@ pub fn ui_face() -> &'static str {
     }
 }
 
+/// The face and the GDI weight to use for a wanted weight. GDI cannot reach the weight axis of Segoe UI Variable:
+/// asking it for 600 double-strikes the regular glyphs instead of using the semibold instance, which is what made
+/// every heading look blotchy and uneven. The static Segoe UI Semibold/Bold faces are real designs from the same
+/// family, so they take over above 500.
+pub fn ui_face_for(weight: i32) -> (&'static str, i32) {
+    let face = ui_face();
+    if weight > 500 && face.starts_with("Segoe UI Variable") {
+        if weight >= 700 && font_file("segoeuib.ttf") {
+            return ("Segoe UI Bold", 400);
+        }
+        if font_file("seguisb.ttf") {
+            return ("Segoe UI Semibold", 400);
+        }
+        return (face, 400); // a regular face beats a double-struck fake
+    }
+    (face, weight)
+}
+
 /// The icon font: Segoe Fluent Icons (Windows 11, same code points) or Segoe MDL2 Assets.
 pub fn icon_face() -> &'static str {
     static F: std::sync::OnceLock<&str> = std::sync::OnceLock::new();

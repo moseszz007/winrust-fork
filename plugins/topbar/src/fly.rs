@@ -1705,11 +1705,15 @@ unsafe fn paint(hw: HWND, k: Kind) {
     fill(dc, inset(cr, 1), pal().bg, sc(16));
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
-    let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
+    let gface = wide(winrust_common::style::icon_face());
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 6, 0, f.as_ptr());
-    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 14, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
-    // one weight for the body text, semibold only for section titles: a 600 face at 12 px reads as cramped and blotchy
-    let (f_semi, f_head, f_gs, f_label) = (font(&face, 14, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 400));
+    // semibold through the static face: GDI would fake it on Segoe UI Variable (see style::ui_face_for)
+    let font_w = |px: i32, wt: i32| {
+        let (f, w) = winrust_common::style::ui_face_for(wt);
+        CreateFontW(-sc(px), 0, 0, 0, w, 0, 0, 0, 1, 0, 0, 6, 0, wide(f).as_ptr())
+    };
+    let (f_txt, f_small, f_glyph, f_title, f_big) = (font_w(14, 400), font_w(12, 400), font(&gface, 16, 400), font_w(15, 600), font_w(34, 600));
+    let (f_semi, f_head, f_gs, f_label) = (font_w(14, 600), font_w(18, 700), font(&gface, 11, 400), font_w(12, 400));
     let card = card();
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);

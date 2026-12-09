@@ -119,7 +119,9 @@ fn press_t(key: i32) -> f32 {
 }
 
 pub fn font(px: i32, weight: i32, face: &str) -> isize {
-    unsafe { CreateFontW(-sc(px), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, w(face).as_ptr()) as isize }
+    // semibold/bold of the UI face: GDI fakes the weight axis of Segoe UI Variable (see style::ui_face_for)
+    let (face, weight) = if face == ui_face() { winrust_common::style::ui_face_for(weight) } else { (face, weight) };
+    unsafe { CreateFontW(-sc(px), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 6, 0, w(face).as_ptr()) as isize }
 }
 
 // ---------- window frame ----------

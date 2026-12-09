@@ -543,9 +543,13 @@ unsafe fn paint(h: HWND) {
     let p = pal();
     let (card, side, line) = (card(), mix(p.bg, p.text, 0.03), mix(p.bg, p.text, 0.1));
     let hover_c = mix(card, p.text, 0.06);
-    let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
+    let gface = wide(winrust_common::style::icon_face());
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 6, 0, f.as_ptr());
-    let (f_body, f_title, f_small, f_head, f_glyph) = (font(&face, 14, 400), font(&face, 24, 600), font(&face, 12, 400), font(&face, 13, 600), font(&gface, 15, 400));
+    let font_w = |px: i32, wt: i32| {
+        let (f, w) = winrust_common::style::ui_face_for(wt);
+        CreateFontW(-sc(px), 0, 0, 0, w, 0, 0, 0, 1, 0, 0, 6, 0, wide(f).as_ptr())
+    };
+    let (f_body, f_title, f_small, f_head, f_glyph) = (font_w(14, 400), font_w(24, 600), font_w(12, 400), font_w(13, 600), font(&gface, 15, 400));
     let of = SelectObject(dc, f_body);
     let hov = HOVER.get();
     let keys = KEYS.get();

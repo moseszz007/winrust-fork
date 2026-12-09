@@ -16,6 +16,7 @@ pub enum Kind {
     Menu, // right-click menu of the bar
     Audio, // output devices, opened from Quick Settings
     Batteries, // BatteryHub's wireless device levels
+    Weather, // the detailed forecast, opened from the weather chip
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -47,6 +48,7 @@ enum Act {
     Store,      // the mod store banner, always at the top of Start
     AudioDev,   // Quick Settings: the current output device row → the device list
     AudioPick(usize), // a device in the output list
+    CityEdit,   // the weather panel's city field
 }
 
 /// Start's banner: the mod store lives in the search card (rs-launcher), opened on its "mods" page (hotkey id 3).
@@ -245,6 +247,8 @@ thread_local! {
     static START_ICONS: RefCell<HashMap<(Vec<u16>, i32), HICON>> = RefCell::new(HashMap::new()); // the pinned tiles, by path and drawn size
     static SEL: Cell<usize> = const { Cell::new(usize::MAX) }; // Start: the row Enter opens (arrow keys move it)
     static START_H: Cell<i32> = const { Cell::new(720) }; // Start's height for this screen, set when it opens
+    static CITY_EDIT: Cell<bool> = const { Cell::new(false) }; // the weather panel's city field is being typed in
+    static CITY_BUF: RefCell<String> = const { RefCell::new(String::new()) };
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
     static MENU_X: Cell<i32> = const { Cell::new(0) };
@@ -875,7 +879,13 @@ fn size(k: Kind) -> (i32, i32) {
     match k {
         Kind::Quick => (360, 448 + 44 * sliders()),
         Kind::Cal => (330, CAL_H + NOTES_H),
-        Kind::Wifi => (360, wifi_rows().2),
+        Kind::Wifi => {
+            if crate::status::wifi_adapter() {
+                (360, wifi_rows().2)
+            } else {
+                (360, 270) // a machine with no Wi-Fi card: the cable's own details
+            }
+        }
         Kind::Start => (640, START_H.get()),
         Kind::Menu => (MW, menu_rows().1),
         Kind::Audio => (360, 56 + 46 * crate::audio::devices().len() as i32),
@@ -883,6 +893,7 @@ fn size(k: Kind) -> (i32, i32) {
             let n = crate::wireless::devices().len() as i32;
             (340, if n == 0 { 110 } else { 84 + 56 * n })
         }
+        Kind::Weather => (340, 460),
     }
 }
 
@@ -1111,6 +1122,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             (0..n).map(|i| (r(12, 56 + 46 * i, w - 12, 56 + 46 * i + 40), Act::AudioPick(i as usize))).collect()
         }
         Kind::Batteries => vec![],
+        Kind::Weather => vec![(r(16, h - 66, w - 16, h - 18), Act::CityEdit)],
         Kind::Cal => {
             let mut v = vec![(r(w - 84, 10, w - 52, 42), Act::CalPrev), (r(w - 48, 10, w - 16, 42), Act::CalNext), (r(16, 10, w - 100, 42), Act::CalToday)];
             if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
@@ -1123,6 +1135,10 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v
         }
         Kind::Wifi => {
+            if !crate::status::wifi_adapter() {
+                // no Wi-Fi card: the panel is the wired connection and a way to the network settings
+                return vec![(r(12, h - 44, w - 12, h - 8), Act::Settings("ms-settings:network-status"))];
+            }
             let rows = wifi_rows().0;
             let mut v: Vec<_> = rows.iter().enumerate().map(|(i, &(t, b))| (r(12, t, w - 12, b), Act::Net(i))).collect();
             if let Some(i) = NETS.with_borrow(|n| n.iter().position(|n| n.connected)) {
@@ -1424,8 +1440,10 @@ pub fn toggle(k: Kind) {
         CAL.set((t.wYear as i32, t.wMonth as i32));
         match k {
             Kind::Wifi => {
-                for_each_wlan(|h, g| _ = WlanScan(h, g, null(), null(), null()));
-                read_nets();
+                if crate::status::wifi_adapter() {
+                    for_each_wlan(|h, g| _ = WlanScan(h, g, null(), null(), null()));
+                    read_nets();
+                }
             }
             Kind::Quick => {
                 read_brightness();
@@ -1436,6 +1454,7 @@ pub fn toggle(k: Kind) {
             Kind::Cal => crate::notif::refresh(),
             Kind::Audio => crate::audio::refresh(),
             Kind::Batteries => crate::wireless::forget(),
+            Kind::Weather => CITY_EDIT.set(false),
             Kind::Start => {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 std::thread::spawn(load_apps); // apps installed since the last open show up (the panel repaints every second)
@@ -1595,6 +1614,12 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             DRAG.set(if a == Act::VolSlide { 1 } else { 2 });
             SetCapture(FH.get());
             slide(a, x, rect);
+        }
+        Act::CityEdit => {
+            CITY_EDIT.set(true);
+            CITY_BUF.set(weather::place_name());
+            InvalidateRect(FH.get(), null(), 0);
+            return;
         }
         Act::WifiMore => toggle(Kind::Wifi),
         Act::AudioDev => toggle(Kind::Audio),
@@ -1810,6 +1835,137 @@ unsafe fn surface(dc: HDC, rc: RECT, base: u32, rad: i32) {
 
 fn inset(rc: RECT, d: i32) -> RECT {
     RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
+}
+
+/// Link speed in words: Mbit/s below a gigabit, Gbit/s above.
+fn speed_text(mbps: u64) -> String {
+    if mbps >= 1000 {
+        let g = mbps as f64 / 1000.0;
+        let s = if (g - g.round()).abs() < 0.05 { format!("{}", g.round() as u64) } else { format!("{g:.1}").replace('.', ",") };
+        tf!("{} Гбит/с", "{} Gbit/s", ja: "{} Gbit/s", pt: "{} Gbit/s", zh: "{} Gbit/s", s)
+    } else {
+        tf!("{} Мбит/с", "{} Mbit/s", ja: "{} Mbit/s", pt: "{} Mbit/s", zh: "{} Mbit/s", mbps)
+    }
+}
+
+/// The network panel on a machine with no Wi-Fi card: the cable's own details.
+unsafe fn paint_wired(dc: HDC, w: i32, h: i32, f_title: HFONT, f_txt: HFONT, f_small: HFONT, f_gs: HFONT) {
+    let info = crate::status::wired_info();
+    SelectObject(dc, f_title);
+    text(dc, t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络"), r(18, 13, w - 18, 33), pal().text, DT_LEFT);
+    SelectObject(dc, f_small);
+    let (sub, col) = if info.is_some() {
+        (t!("Интернет по кабелю", "Online over a cable", ja: "有線でオンライン", pt: "Online por cabo", zh: "有线联网").to_string(), pal().dim)
+    } else {
+        (t!("Кабель не подключён", "Cable not connected", ja: "ケーブル未接続", pt: "Cabo não conectado", zh: "未连接网线").to_string(), WARN)
+    };
+    text(dc, &sub, r(18, 33, w - 18, 51), col, DT_LEFT);
+    let top = sc(64);
+    surface(dc, r(12, top, w - 12, top + sc(126)), card(), sc(14));
+    if let Some(i) = &info {
+        let rows = [
+            (t!("Подключение", "Connection", ja: "接続", pt: "Conexão", zh: "连接"), i.name.clone()),
+            (t!("Скорость", "Speed", ja: "速度", pt: "Velocidade", zh: "速度"), speed_text(i.mbps)),
+            (t!("IPv4", "IPv4", ja: "IPv4", pt: "IPv4", zh: "IPv4"), i.ip.clone()),
+        ];
+        for (k, (label, value)) in rows.iter().enumerate() {
+            let y = top + sc(6) + sc(38) * k as i32;
+            SelectObject(dc, f_small);
+            text(dc, label, r(24, y, w / 2 + sc(10), y + sc(34)), pal().dim, DT_LEFT);
+            SelectObject(dc, f_txt);
+            text(dc, value, r(w / 2, y, w - 24, y + sc(34)), pal().text, DT_RIGHT);
+        }
+    } else {
+        SelectObject(dc, f_txt);
+        text(dc, t!("Подключите сетевой кабель, чтобы выйти в сеть", "Plug in a network cable to get online", ja: "ネットワーク ケーブルを接続してください", pt: "Conecte um cabo de rede para ficar online", zh: "插入网线以联网"), r(24, top + sc(34), w - 24, top + sc(94)), pal().dim, DT_LEFT);
+    }
+    let br = r(12, h - 44, w - 12, h - 8);
+    fill(dc, br, mix(pal().bg, pal().text, 0.05), sc(10));
+    SelectObject(dc, f_txt);
+    text(dc, t!("Параметры сети", "Network settings", ja: "ネットワークの設定", pt: "Configurações de rede", zh: "网络设置"), RECT { left: br.left + sc(8), ..br }, pal().accent, DT_LEFT);
+    SelectObject(dc, f_gs);
+    text(dc, "\u{E76C}", RECT { left: br.right - sc(34), ..br }, pal().dim, DT_CENTER);
+}
+
+/// The forecast panel: now, five days, and the city field.
+unsafe fn paint_weather(dc: HDC, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_title: HFONT, f_big: HFONT, f_glyph: HFONT) {
+    let city = weather::place_name();
+    let note = weather::note();
+    let val = weather::value();
+    let days = weather::days();
+    SelectObject(dc, f_title);
+    let title = if city.is_empty() { t!("Погода", "Weather", ja: "天気", pt: "Clima", zh: "天气").to_string() } else { city.clone() };
+    text(dc, &title, r(20, 10, w - 20, 38), pal().text, DT_LEFT);
+    SelectObject(dc, f_small);
+    text(dc, t!("Сейчас", "Now", ja: "現在", pt: "Agora", zh: "现在"), r(20, 38, w - 20, 56), pal().dim, DT_LEFT);
+    if let Some((t_, c)) = val {
+        weather::symbol(dc, sc(52), sc(94), c, sc(42));
+        SelectObject(dc, f_big);
+        text(dc, &format!("{t_}°"), r(88, 58, w - 20, 116), pal().text, DT_LEFT);
+        SelectObject(dc, f_small);
+        text(dc, weather::condition(c), r(90, 112, w - 20, 132), pal().dim, DT_LEFT);
+    } else {
+        SelectObject(dc, f_small);
+        text(dc, t!("Нет данных", "No data", ja: "データなし", pt: "Sem dados", zh: "无数据"), r(20, 70, w - 20, 110), pal().dim, DT_LEFT);
+    }
+    fill(dc, r(20, 140, w - 20, 141), pal().line, 0);
+    for (i, d) in days.iter().take(5).enumerate() {
+        let y = sc(150 + 40 * i as i32);
+        SelectObject(dc, f_txt);
+        let label = if i == 0 { t!("Сегодня", "Today", ja: "今日", pt: "Hoje", zh: "今天") } else { weekday(&d.date) };
+        text(dc, label, r(20, y, 130, y + 38), pal().text, DT_LEFT);
+        weather::symbol(dc, sc(150), y + sc(19), d.code, sc(18));
+        SelectObject(dc, f_txt);
+        text(dc, &format!("{}° … {}°", d.max, d.min), r(w - 160, y, w - 20, y + 38), pal().text, DT_RIGHT);
+    }
+    let fr = r(16, h - 66, w - 16, h - 18);
+    fill(dc, fr, mix(pal().bg, pal().hover, 0.7), sc(10));
+    let editing = CITY_EDIT.get();
+    let hint = if editing {
+        t!("Enter — применить · Esc — отмена", "Enter — apply · Esc — cancel", ja: "Enter — 適用 · Esc — キャンセル", pt: "Enter — aplicar · Esc — cancelar", zh: "Enter — 应用 · Esc — 取消").to_string()
+    } else if !note.is_empty() {
+        note.clone()
+    } else {
+        t!("Нажмите, чтобы сменить город", "Click to change the city", ja: "クリックして都市を変更", pt: "Clique para mudar a cidade", zh: "点击更换城市").to_string()
+    };
+    SelectObject(dc, f_small);
+    text(dc, &hint, r(22, h - 88, w - 22, h - 68), if note.is_empty() { pal().dim } else { WARN }, DT_LEFT);
+    SelectObject(dc, f_txt);
+    let label = if editing { CITY_BUF.with_borrow(|b| b.clone()) } else { city.clone() };
+    text(dc, &label, r(26, h - 66, w - 56, h - 18), pal().text, DT_LEFT);
+    if editing {
+        let tw = text_size(dc, f_txt, &label).0;
+        let cx = sc(26) + tw + sc(1);
+        if now_ms() / 530 % 2 == 0 {
+            fill(dc, RECT { left: cx, top: sc(h - 52), right: cx + sc(1), bottom: sc(h - 32) }, pal().accent, 0);
+        }
+        BUSY.set(true);
+    }
+    SelectObject(dc, f_glyph);
+    text(dc, "\u{E70F}", r(w - 54, h - 66, w - 24, h - 18), pal().dim, DT_CENTER);
+}
+
+/// The weekday of a YYYY-MM-DD date.
+fn weekday(date: &str) -> &'static str {
+    let p: Vec<i32> = date.split('-').filter_map(|x| x.parse().ok()).collect();
+    if p.len() < 3 {
+        return "";
+    }
+    let (mut y, m, d) = (p[0], p[1], p[2]);
+    let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    if m < 3 {
+        y -= 1;
+    }
+    let w = (y + y / 4 - y / 100 + y / 400 + t[(m - 1).clamp(0, 11) as usize] + d).rem_euclid(7);
+    match w {
+        0 => t!("Вс", "Sun", ja: "日", pt: "Dom", zh: "周日"),
+        1 => t!("Пн", "Mon", ja: "月", pt: "Seg", zh: "周一"),
+        2 => t!("Вт", "Tue", ja: "火", pt: "Ter", zh: "周二"),
+        3 => t!("Ср", "Wed", ja: "水", pt: "Qua", zh: "周三"),
+        4 => t!("Чт", "Thu", ja: "木", pt: "Qui", zh: "周四"),
+        5 => t!("Пт", "Fri", ja: "金", pt: "Sex", zh: "周五"),
+        _ => t!("Сб", "Sat", ja: "土", pt: "Sáb", zh: "周六"),
+    }
 }
 
 unsafe fn paint(hw: HWND, k: Kind) {
@@ -2040,6 +2196,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let msg = if age < 60 { t!("Обновлено только что", "Updated just now", ja: "たった今更新", pt: "Atualizado agora", zh: "刚刚更新").to_string() } else { tf!("Обновлено {} мин назад", "Updated {} min ago", ja: "{} 分前に更新", pt: "Atualizado há {} min", zh: "{} 分钟前更新", age / 60) };
             text(dc, &msg, r(20, h - 24, w - 20, h - 4), pal().dim, DT_LEFT);
         }
+        Kind::Weather => paint_weather(dc, w, h, f_txt, f_small, f_title, f_big, f_glyph),
         Kind::Cal => {
             let (y, m) = CAL.get();
             SelectObject(dc, f_title);
@@ -2103,6 +2260,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
         }
         Kind::Wifi => {
+            if !crate::status::wifi_adapter() {
+                paint_wired(dc, w, h, f_title, f_txt, f_small, f_gs);
+            } else {
             let on = NETS.with_borrow(|n| !n.is_empty()) || WIFI.get() >= 0;
             let state = net();
             // header: the title, and a status line only when it says something the list does not
@@ -2293,6 +2453,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     SelectObject(dc, f_txt);
                     text(dc, label, RECT { left: ir.left + sc(12), ..*ir }, if *what == 2 { BAD } else { pal().text }, DT_LEFT);
                 }
+            }
             }
         }
         Kind::Menu => {
@@ -2716,7 +2877,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_CHAR => {
             let c = wp as u32;
             if c == 27 {
-                if CTX.with_borrow(|c| c.is_some()) {
+                if k == Kind::Weather && CITY_EDIT.get() {
+                    CITY_EDIT.set(false);
+                } else if CTX.with_borrow(|c| c.is_some()) {
                     CTX.set(None);
                 } else if PASS.with_borrow(|p| p.is_some()) {
                     PASS.set(None);
@@ -2727,6 +2890,18 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 } else {
                     close();
                     return 0;
+                }
+            } else if k == Kind::Weather && CITY_EDIT.get() {
+                if c == 13 {
+                    let name = CITY_BUF.with_borrow(|b| b.clone());
+                    weather::set_city(&name);
+                    CITY_EDIT.set(false);
+                } else if c == 8 {
+                    CITY_BUF.with_borrow_mut(|b| {
+                        b.pop();
+                    });
+                } else if let Some(ch) = char::from_u32(c).filter(|_| c >= 32) {
+                    CITY_BUF.with_borrow_mut(|b| b.push(ch));
                 }
             } else if k == Kind::Wifi && PASS.with_borrow(|p| p.is_some()) {
                 if c == 13 {

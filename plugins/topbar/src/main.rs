@@ -4104,7 +4104,8 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
             });
         }
         SHOWDESK if left => winrust_common::desktop::toggle(),
-        WEATHER_I if left => weather::open_app(),
+        WEATHER_I if left => fly::toggle_click(fly::Kind::Weather),
+        WEATHER_I => weather::open_app(),
         POW_R | POW_S if left => power_click(h),
         POW_R => restart_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), POW_R)),
         KEYB if left => fly::touch_keyboard(),
@@ -4193,11 +4194,12 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.clock.1 + sc(3),
         POW_R | POW_S | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
-        LANG => l.sys.0 + sc(21),
+        // the language/wifi/volume/battery group starts after the wireless-device chips, not at the system group's edge
+        LANG => l.sys.0 + wl_len() + sc(SYS_LANG / 2),
+        WIFI_I => l.sys.0 + wl_len() + sc(SYS_LANG) + sc(SYS_WIFI / 2),
+        VOL_I => l.sys.0 + wl_len() + sc(SYS_LANG + SYS_WIFI) + sc(SYS_VOL / 2),
+        BAT_I => l.sys.0 + wl_len() + sc(SYS_LANG + SYS_WIFI + SYS_VOL) + sc(SYS_BAT / 2),
         WEATHER_I => weather::center(),
-        WIFI_I => l.sys.0 + sc(58),
-        VOL_I => l.sys.0 + sc(90),
-        BAT_I => l.sys.0 + sc(130),
         t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP) * sc(24) + sc(12),
         i => l.btn_pos(i) + l.bw / 2,
     }

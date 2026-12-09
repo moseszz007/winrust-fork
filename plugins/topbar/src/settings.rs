@@ -310,6 +310,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     crate::widgets::poll();
                 })),
                 toggle(t!("Погода", "Weather", ja: "天気", pt: "Clima", zh: "天气"), crate::opt(Opt::NoWeather) == 0, tb(|| flip(Opt::NoWeather))).hint(t!("температура и небо у системных значков", "temperature and sky next to the system icons", ja: "システム アイコンの横に気温", pt: "temperatura ao lado dos ícones do sistema", zh: "系统图标旁的气温")),
+                Row::new(t!("Город погоды", "Weather city", ja: "天気の都市", pt: "Cidade do clima", zh: "天气城市"), Kind::Action, |_| crate::fly::toggle(crate::fly::Kind::Weather)).hint(crate::weather::place_name()),
             ]
         }
         4 => vec![

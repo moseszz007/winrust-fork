@@ -1,5 +1,6 @@
 //! topbar: status (split out of main.rs; shares its items through `super::*`).
 use super::*;
+use windows_sys::Win32::NetworkManagement::IpHelper::IP_ADAPTER_ADDRESSES_LH;
 
 /// The endpoint in use now, asked of Windows every time (like rust-settings): after a switch to another output (a
 /// Bluetooth headset, a USB DAC, our own audio picker) the old endpoint is still there and still answers, so a held one
@@ -155,6 +156,102 @@ unsafe fn wired_up() -> bool {
         p = a.Next;
     }
     false
+}
+
+/// A wired connection's details: the adapter, its link speed in Mbit/s and its IPv4 address.
+pub(crate) struct Wired {
+    pub name: String,
+    pub mbps: u64,
+    pub ip: String,
+}
+
+/// Calls `f` for every adapter; stops when `f` says so.
+unsafe fn each_adapter(mut f: impl FnMut(&IP_ADAPTER_ADDRESSES_LH) -> bool) {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST};
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS;
+    let mut size = 0u32;
+    GetAdaptersAddresses(AF_UNSPEC as u32, flags, null(), null_mut(), &mut size);
+    if size == 0 {
+        return;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let aa = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
+    if GetAdaptersAddresses(AF_UNSPEC as u32, flags, null(), aa, &mut size) != 0 {
+        return;
+    }
+    let mut p = aa;
+    while !p.is_null() {
+        if f(&*p) {
+            return;
+        }
+        p = (*p).Next;
+    }
+}
+
+/// True when the machine has a Wi-Fi adapter at all (whatever its state): then the network panel shows Wi-Fi.
+pub(crate) fn wifi_adapter() -> bool {
+    let mut found = false;
+    unsafe {
+        each_adapter(|a| {
+            if a.IfType == 71 {
+                found = true; // IF_TYPE_IEEE80211
+            }
+            found
+        })
+    }
+    found
+}
+
+/// The adapter carrying the cable, its link speed and IPv4, when one is up. An adapter with a default gateway wins over
+/// a virtual one (VPN clients add their own Ethernet-like adapters); otherwise the fastest.
+pub(crate) fn wired_info() -> Option<Wired> {
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    let mut best: Option<(bool, u64, Wired)> = None;
+    unsafe {
+        each_adapter(|a| {
+            if a.IfType == 6 && a.OperStatus == IfOperStatusUp {
+                // IF_TYPE_ETHERNET_CSMACD
+                let gw = !a.FirstGatewayAddress.is_null();
+                let w = Wired { name: pwstr(a.FriendlyName), mbps: a.TransmitLinkSpeed / 1_000_000, ip: first_ipv4(a) };
+                let better = match &best {
+                    None => true,
+                    Some((bgw, bspeed, _)) => (gw && !bgw) || (gw == *bgw && w.mbps > *bspeed),
+                };
+                if better {
+                    best = Some((gw, w.mbps, w));
+                }
+            }
+            false
+        })
+    }
+    best.map(|(_, _, w)| w)
+}
+
+unsafe fn pwstr(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut n = 0usize;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+}
+
+unsafe fn first_ipv4(a: &IP_ADAPTER_ADDRESSES_LH) -> String {
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    let mut ua = a.FirstUnicastAddress;
+    while !ua.is_null() {
+        let sa = (*ua).Address.lpSockaddr;
+        if !sa.is_null() && (*sa).sa_family == AF_INET as u16 {
+            let sin = sa as *const SOCKADDR_IN;
+            let b = (*sin).sin_addr.S_un.S_addr.to_ne_bytes();
+            return format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]);
+        }
+        ua = (*ua).Next;
+    }
+    String::new()
 }
 
 /// What the network icon shows.

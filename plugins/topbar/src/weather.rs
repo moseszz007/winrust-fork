@@ -7,6 +7,30 @@ use super::*;
 static TEMP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN); // °C; MIN = not fetched yet
 static CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1); // WMO weather code
 static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PLACE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new()); // display name of the place
+static DAYS: std::sync::Mutex<Vec<Day>> = std::sync::Mutex::new(Vec::new());
+static NOTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new()); // "not found" and the like
+
+/// One day of the forecast.
+#[derive(Clone)]
+pub(crate) struct Day {
+    pub date: String, // YYYY-MM-DD
+    pub code: i32,
+    pub min: i32,
+    pub max: i32,
+}
+
+pub(crate) fn days() -> Vec<Day> {
+    DAYS.lock().unwrap().clone()
+}
+
+pub(crate) fn place_name() -> String {
+    PLACE.lock().unwrap().clone()
+}
+
+pub(crate) fn note() -> String {
+    NOTE.lock().unwrap().clone()
+}
 
 /// (temperature, WMO code) once a forecast arrived.
 pub(crate) fn value() -> Option<(i32, i32)> {
@@ -62,25 +86,32 @@ fn place() -> Option<(f64, f64)> {
     let file = place_file();
     if let Some(p) = &file {
         if let Ok(s) = std::fs::read_to_string(p) {
-            let n: Vec<f64> = s.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|x| x.parse().ok()).collect();
-            if n.len() >= 2 {
-                return Some((n[0], n[1]));
+            let toks: Vec<&str> = s.split_whitespace().collect();
+            if toks.len() >= 2 {
+                if let (Ok(lat), Ok(lon)) = (toks[0].parse::<f64>(), toks[1].parse::<f64>()) {
+                    let rest = toks[2..].join(" ");
+                    if !rest.is_empty() {
+                        *PLACE.lock().unwrap() = rest;
+                    }
+                    return Some((lat, lon));
+                }
             }
             let city = s.trim();
             if !city.is_empty() {
                 if let Some((lat, lon)) = geocode(city) {
+                    *PLACE.lock().unwrap() = city.to_string();
                     return Some((lat, lon));
                 }
             }
         }
     }
-    let mut found = None;
+    let mut found: Option<(f64, f64, String)> = None;
     if let Some(s) = curl("https://freeipapi.com/api/json") {
-        found = num(&s, "latitude").zip(num(&s, "longitude"));
+        found = num(&s, "latitude").zip(num(&s, "longitude")).map(|(a, b)| (a, b, str_field(&s, "city").unwrap_or_default()));
     }
     if found.is_none() {
         if let Some(s) = curl("https://ipwho.is/") {
-            found = num(&s, "latitude").zip(num(&s, "longitude"));
+            found = num(&s, "latitude").zip(num(&s, "longitude")).map(|(a, b)| (a, b, str_field(&s, "city").unwrap_or_default()));
         }
     }
     if found.is_none() {
@@ -90,17 +121,20 @@ fn place() -> Option<(f64, f64)> {
                 let end = rest.find('"').unwrap_or(rest.len());
                 let n: Vec<f64> = rest[..end].split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if n.len() == 2 {
-                    found = Some((n[0], n[1]));
+                    found = Some((n[0], n[1], str_field(&s, "city").unwrap_or_default()));
                 }
             }
         }
     }
-    let (lat, lon) = found?;
+    let (lat, lon, city) = found?;
+    if !city.is_empty() {
+        *PLACE.lock().unwrap() = city.clone();
+    }
     if let Some(p) = &file {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let _ = std::fs::write(p, format!("{lat} {lon}"));
+        let _ = std::fs::write(p, format!("{lat} {lon} {city}").trim_end().to_string());
     }
     Some((lat, lon))
 }
@@ -125,7 +159,9 @@ fn encode(s: &str) -> String {
 
 fn fetch() {
     let Some((lat, lon)) = place() else { return };
-    let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code");
+    let url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=5&timezone=auto"
+    );
     let Some(s) = curl(&url) else { return };
     let cur = s.find("\"current\":{").map_or(s.as_str(), |i| &s[i..]);
     if let Some(t) = num(cur, "temperature_2m") {
@@ -134,6 +170,65 @@ fn fetch() {
     if let Some(c) = num(cur, "weather_code") {
         CODE.store(c as i32, Relaxed);
     }
+    let d = s.find("\"daily\":{").map_or("", |i| &s[i..]);
+    if let (Some(times), Some(max), Some(min), Some(codes)) = (arr(d, "time"), arr(d, "temperature_2m_max"), arr(d, "temperature_2m_min"), arr(d, "weather_code")) {
+        let (times, max, min, codes) = (strs(times), nums(max), nums(min), nums(codes));
+        let days: Vec<Day> = times
+            .iter()
+            .enumerate()
+            .filter_map(|(i, date)| Some(Day { date: date.clone(), code: *codes.get(i)? as i32, min: min.get(i)?.round() as i32, max: max.get(i)?.round() as i32 }))
+            .collect();
+        *DAYS.lock().unwrap() = days;
+    }
+}
+
+/// The city in the weather panel's field: resolved through Open-Meteo's geocoding, saved to the place file.
+pub(crate) fn set_city(name: &str) {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return;
+    }
+    NOTE.lock().unwrap().clear();
+    std::thread::spawn(move || {
+        let Some((lat, lon)) = geocode(&name) else {
+            *NOTE.lock().unwrap() = t!("Город не найден", "City not found", ja: "都市が見つかりません", pt: "Cidade não encontrada", zh: "未找到城市").to_string();
+            return;
+        };
+        if let Some(p) = place_file() {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(p, format!("{lat} {lon} {name}"));
+        }
+        *PLACE.lock().unwrap() = name;
+        *NOTE.lock().unwrap() = String::new();
+        fetch();
+    });
+}
+
+/// The value of a JSON string field.
+fn str_field(s: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\":\"");
+    let i = s.find(&pat)? + pat.len();
+    let rest = &s[i..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+/// The array after `"key":[`.
+fn arr<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("\"{key}\":[");
+    let i = s.find(&pat)? + pat.len();
+    let end = s[i..].find(']')?;
+    Some(&s[i..i + end])
+}
+
+fn nums(a: &str) -> Vec<f64> {
+    a.split(',').filter_map(|x| x.trim().trim_matches('"').parse().ok()).collect()
+}
+
+fn strs(a: &str) -> Vec<String> {
+    a.split(',').map(|x| x.trim().trim_matches('"').to_string()).filter(|x| !x.is_empty()).collect()
 }
 
 /// Opens the weather: the Windows Weather app when it is installed, else the forecast page in the browser.
@@ -151,7 +246,7 @@ pub(crate) fn tooltip() -> String {
     }
 }
 
-fn condition(code: i32) -> &'static str {
+pub(crate) fn condition(code: i32) -> &'static str {
     match code {
         0 | 1 => t!("Ясно", "Clear", ja: "晴れ", pt: "Céu limpo", zh: "晴"),
         2 => t!("Малооблачно", "Partly cloudy", ja: "晴れ時々曇り", pt: "Parcialmente nublado", zh: "少云"),
@@ -204,7 +299,7 @@ pub(crate) unsafe fn paint(dc: HDC, x: i32, top: i32, bot: i32) {
     let mid = (pt + pb) / 2;
     let (t, code) = value().unwrap_or((0, -1));
     if value().is_some() {
-        symbol(dc, r.left + sc(9), mid, code);
+        symbol(dc, r.left + sc(9), mid, code, sc(16));
     } else {
         cloud(dc, r.left + sc(5), mid - sc(4), sc(11), sc(8), mix(pal().text, pal().bg, 0.55));
     }
@@ -215,53 +310,64 @@ pub(crate) unsafe fn paint(dc: HDC, x: i32, top: i32, bot: i32) {
     text(dc, &label, RECT { left: r.left + sc(22), top: pt, right: r.right - sc(6), bottom: pb }, col, DT_LEFT | DT_VCENTER);
 }
 
-/// The sky for a WMO code, in a 16 px box centered on (cx, cy).
-unsafe fn symbol(dc: HDC, cx: i32, cy: i32, code: i32) {
+/// The sky for a WMO code in a `size` px box centered on (cx, cy); `size` 16 is the bar chip's.
+pub(crate) unsafe fn symbol(dc: HDC, cx: i32, cy: i32, code: i32, size: i32) {
+    let u = |v: i32| ((v as f32 * size as f32 / 16.0).round() as i32).max(1);
     let sun_c = rgb(255, 197, 61);
     let cloud_c = mix(pal().text, pal().bg, 0.12);
     let rain_c = rgb(96, 190, 255);
-    let (l, t) = (cx - sc(8), cy - sc(8));
+    let (l, t) = (cx - size / 2, cy - size / 2);
     match code {
-        0 | 1 => sun(dc, cx, cy, sc(4), sun_c),
+        0 | 1 => sun(dc, cx, cy, u(4), sun_c),
         2 => {
-            sun(dc, l + sc(5), t + sc(4), sc(3), sun_c);
-            cloud(dc, l + sc(3), t + sc(5), sc(12), sc(9), cloud_c);
+            sun(dc, l + u(5), t + u(4), u(3), sun_c);
+            cloud(dc, l + u(3), t + u(5), u(12), u(9), cloud_c);
         }
-        45 | 48 => fog(dc, l + sc(2), cy, cloud_c),
+        45 | 48 => fog(dc, l + u(2), cy, cloud_c, size),
         51..=57 | 61..=67 | 80..=82 => {
-            cloud(dc, l + sc(1), t + sc(1), sc(14), sc(9), cloud_c);
-            lines(dc, &[(l + sc(4), cy + sc(2), l + sc(3), cy + sc(6)), (l + sc(8), cy + sc(2), l + sc(7), cy + sc(6)), (l + sc(12), cy + sc(2), l + sc(11), cy + sc(6))], rain_c, sc(2));
+            cloud(dc, l + u(1), t + u(1), u(14), u(9), cloud_c);
+            lines(
+                dc,
+                &[
+                    (l + u(4), cy + u(2), l + u(3), cy + u(6)),
+                    (l + u(8), cy + u(2), l + u(7), cy + u(6)),
+                    (l + u(12), cy + u(2), l + u(11), cy + u(6)),
+                ],
+                rain_c,
+                u(2),
+            );
         }
         71..=77 | 85..=86 => {
-            cloud(dc, l + sc(1), t + sc(1), sc(14), sc(9), cloud_c);
+            cloud(dc, l + u(1), t + u(1), u(14), u(9), cloud_c);
             for k in 0..3 {
-                let x = l + sc(4) + sc(4) * k;
-                fill(dc, RECT { left: x, top: cy + sc(3), right: x + sc(2), bottom: cy + sc(5) }, pal().text, sc(2));
+                let x = l + u(4) + u(4) * k;
+                fill(dc, RECT { left: x, top: cy + u(3), right: x + u(2), bottom: cy + u(5) }, pal().text, u(2));
             }
         }
         95..=99 => {
-            cloud(dc, l + sc(1), t + sc(1), sc(14), sc(9), cloud_c);
-            lines(dc, &[(l + sc(9), cy + sc(1), l + sc(6), cy + sc(5)), (l + sc(6), cy + sc(5), l + sc(9), cy + sc(5)), (l + sc(9), cy + sc(5), l + sc(7), cy + sc(9))], sun_c, sc(2));
+            cloud(dc, l + u(1), t + u(1), u(14), u(9), cloud_c);
+            lines(dc, &[(l + u(9), cy + u(1), l + u(6), cy + u(5)), (l + u(6), cy + u(5), l + u(9), cy + u(5)), (l + u(9), cy + u(5), l + u(7), cy + u(9))], sun_c, u(2));
         }
-        _ => cloud(dc, l + sc(2), cy - sc(3), sc(13), sc(9), cloud_c),
+        _ => cloud(dc, l + u(2), cy - u(3), u(13), u(9), cloud_c),
     }
 }
 
 /// A filled circle with eight short rays.
 unsafe fn sun(dc: HDC, cx: i32, cy: i32, r: i32, col: u32) {
     fill(dc, RECT { left: cx - r, top: cy - r, right: cx + r, bottom: cy + r }, col, 2 * r);
-    let (a, b) = (r + sc(1), r + sc(3));
+    let a = r + (r / 4).max(1);
+    let b = r + (r * 3 / 4).max(2);
     let segs = [
         (cx - b, cy, cx - a, cy),
         (cx + a, cy, cx + b, cy),
         (cx, cy - b, cx, cy - a),
         (cx, cy + a, cx, cy + b),
-        (cx - b + sc(1), cy - b + sc(1), cx - a, cy - a),
-        (cx + a, cy - a, cx + b - sc(1), cy - b + sc(1)),
-        (cx - b + sc(1), cy + b - sc(1), cx - a, cy + a),
-        (cx + a, cy + a, cx + b - sc(1), cy + b - sc(1)),
+        (cx - b + r / 4, cy - b + r / 4, cx - a, cy - a),
+        (cx + a, cy - a, cx + b - r / 4, cy - b + r / 4),
+        (cx - b + r / 4, cy + b - r / 4, cx - a, cy + a),
+        (cx + a, cy + a, cx + b - r / 4, cy + b - r / 4),
     ];
-    lines(dc, &segs, col, sc(1).max(1));
+    lines(dc, &segs, col, (r / 4).max(1));
 }
 
 /// A flat bottom with two bumps on it.
@@ -296,9 +402,10 @@ unsafe fn lines(dc: HDC, segs: &[(i32, i32, i32, i32)], col: u32, w: i32) {
 }
 
 /// Three hazy bars.
-unsafe fn fog(dc: HDC, l: i32, cy: i32, col: u32) {
-    for (k, w) in [sc(13), sc(9), sc(11)].into_iter().enumerate() {
-        let y = cy - sc(4) + sc(3) * k as i32;
-        fill(dc, RECT { left: l, top: y, right: l + w, bottom: y + sc(2) }, col, sc(2));
+unsafe fn fog(dc: HDC, l: i32, cy: i32, col: u32, size: i32) {
+    let u = |v: i32| ((v as f32 * size as f32 / 16.0).round() as i32).max(1);
+    for (k, w) in [u(13), u(9), u(11)].into_iter().enumerate() {
+        let y = cy - u(4) + u(3) * k as i32;
+        fill(dc, RECT { left: l, top: y, right: l + w, bottom: y + u(2) }, col, u(2));
     }
 }

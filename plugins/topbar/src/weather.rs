@@ -185,6 +185,12 @@ pub(crate) fn hit(x: i32, y: i32) -> bool {
     r.right > r.left && x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+/// The chip's middle, for the tooltip.
+pub(crate) fn center() -> i32 {
+    let r = WX.get();
+    (r.left + r.right) / 2
+}
+
 pub(crate) unsafe fn paint(dc: HDC, x: i32, top: i32, bot: i32) {
     let w = width();
     if w == 0 {

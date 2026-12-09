@@ -145,7 +145,7 @@ pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[isi
         let ic = CARD_ICONS.with_borrow(|all| all.get(&(host as usize)).and_then(|icons| icons.get(k)).copied().unwrap_or(null_mut()));
         let ic = if ic.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { ic };
         let t = sc(TITLE);
-        DrawIconEx(mem, c.left + sc(8), c.top + (t - sc(16)) / 2, icon_at(ic, sc(16)), sc(16), sc(16), 0, null_mut(), DI_NORMAL);
+        draw_icon(mem, c.left + sc(8), c.top + (t - sc(16)) / 2, ic, sc(16));
         let mut b = [0u16; 256];
         let n = GetWindowTextW(w, b.as_mut_ptr(), 256).max(0) as usize;
         let x = close_rect(c);
@@ -156,7 +156,7 @@ pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[isi
         if ids.get(k).is_none_or(|&id| id == 0) {
             let a = preview_area(c);
             let s = sc(48).min(a.right - a.left).min(a.bottom - a.top).max(sc(16));
-            DrawIconEx(mem, (a.left + a.right - s) / 2, (a.top + a.bottom - s) / 2, icon_at(ic, s), s, s, 0, null_mut(), DI_NORMAL);
+            draw_icon(mem, (a.left + a.right - s) / 2, (a.top + a.bottom - s) / 2, ic, s);
         }
     }
     SelectObject(mem, of);

@@ -58,7 +58,7 @@ use windows_sys::Win32::{
             FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
             GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias,
             GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipFillEllipse, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, UnitPixel,
-            GdipCreateBitmapFromHICON, GdipCreateBitmapFromScan0, GdipCreateHICONFromBitmap, GdipDisposeImage, GdipDrawImageRectI, GdipGetImageGraphicsContext, GdipSetInterpolationMode,
+            GdipCreateBitmapFromHICON, GdipDisposeImage, GdipDrawImageRectI, GdipSetInterpolationMode,
             GpBitmap, GpImage, InterpolationModeHighQualityBicubic,
         },
     },
@@ -486,7 +486,7 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     }
                     if !ti.icon.is_null() {
                         // 16 logical px, the small-icon size apps make theirs for: any other size gets resampled and blurs
-                        DrawIconEx(dc, x + sc(19) - sc(16) / 2, y + sc(18) - sc(16) / 2, icon_at(ti.icon, sc(16)), sc(16), sc(16), 0, null_mut(), DI_NORMAL);
+                        draw_icon(dc, x + sc(19) - sc(16) / 2, y + sc(18) - sc(16) / 2, ti.icon, sc(16));
                     }
                 }
             });
@@ -1317,75 +1317,50 @@ unsafe fn item_icon(path: &str, px: i32) -> HICON {
 
 thread_local! {
     static EXE_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new()); // crisp icons of running apps, by exe
-    static SCALED_ICONS: RefCell<HashMap<(isize, i32), HICON>> = RefCell::new(HashMap::new()); // icons resampled to a drawn size
 }
 
-/// `icon` at exactly `px`: itself when it already is that size, else a high-quality GDI+ resample. DrawIconEx squeezes
-/// icons with nearest colours, which made a 32 px icon on a 16 px tray slot and a shrinking button look pixelated.
-unsafe fn icon_at(icon: HICON, px: i32) -> HICON {
+/// Draws `icon` at `px` with smooth edges. DrawIconEx squeezes icons with nearest colours, so a 32 px icon on a 16 px
+/// tray slot or a shrinking button looks blocky; those go through GDI+ straight onto the target instead of through a
+/// scaled HICON (GdipCreateHICONFromBitmap writes an opaque mask, which showed as a black square on transparent icons).
+unsafe fn draw_icon(dc: HDC, x: i32, y: i32, icon: HICON, px: i32) {
     if icon.is_null() || px <= 0 {
-        return icon;
+        return;
     }
     let mut ii: ICONINFO = zeroed();
-    if GetIconInfo(icon, &mut ii) == 0 {
-        return icon;
-    }
-    let mut bm: BITMAP = zeroed();
-    let own = if ii.hbmColor.is_null() { 0 } else { GetObjectW(ii.hbmColor, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) };
-    if !ii.hbmColor.is_null() {
-        DeleteObject(ii.hbmColor);
-    }
-    if !ii.hbmMask.is_null() {
-        DeleteObject(ii.hbmMask);
-    }
-    if own == 0 || bm.bmWidth == px {
-        return icon;
-    }
-    let key = (icon as isize, px);
-    if let Some(h) = SCALED_ICONS.with_borrow(|m| m.get(&key).copied()) {
-        return h;
-    }
-    let h = scale_icon(icon, px);
-    if !h.is_null() && h != icon {
-        SCALED_ICONS.with_borrow_mut(|m| {
-            if m.len() > 256 {
-                m.clear(); // the handles in it are destroyed only on a size change, so this is just a bound
-            }
-            m.insert(key, h);
-        });
-    }
-    h
-}
-
-/// A 32-bit copy of `icon` at `px`, drawn by GDI+ so the edges stay smooth.
-unsafe fn scale_icon(icon: HICON, px: i32) -> HICON {
-    let mut src: *mut GpBitmap = null_mut();
-    if GdipCreateBitmapFromHICON(icon, &mut src) != 0 || src.is_null() {
-        return icon;
-    }
-    let mut dst: *mut GpBitmap = null_mut();
-    let mut g: *mut GpGraphics = null_mut();
-    let mut out = icon;
-    if GdipCreateBitmapFromScan0(px, px, 0, 0x0026_200A, null(), &mut dst) == 0
-        && !dst.is_null()
-        && GdipGetImageGraphicsContext(dst as *mut GpImage, &mut g) == 0
-        && !g.is_null()
-    {
-        GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
-        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-        GdipDrawImageRectI(g, src as *mut GpImage, 0, 0, px, px);
-        GdipDeleteGraphics(g);
-        let mut h: HICON = null_mut();
-        if GdipCreateHICONFromBitmap(dst, &mut h) == 0 && !h.is_null() {
-            out = h;
+    let mut own = 0;
+    if GetIconInfo(icon, &mut ii) != 0 {
+        let mut bm: BITMAP = zeroed();
+        if !ii.hbmColor.is_null() && GetObjectW(ii.hbmColor, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) != 0 {
+            own = bm.bmWidth;
+        }
+        if !ii.hbmColor.is_null() {
+            DeleteObject(ii.hbmColor);
+        }
+        if !ii.hbmMask.is_null() {
+            DeleteObject(ii.hbmMask);
         }
     }
-    if !dst.is_null() {
-        GdipDisposeImage(dst as *mut GpImage);
+    if own == 0 || own == px {
+        DrawIconEx(dc, x, y, icon, px, px, 0, null_mut(), DI_NORMAL);
+        return;
     }
+    let mut src: *mut GpBitmap = null_mut();
+    if GdipCreateBitmapFromHICON(icon, &mut src) != 0 || src.is_null() {
+        DrawIconEx(dc, x, y, icon, px, px, 0, null_mut(), DI_NORMAL);
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        GdipDisposeImage(src as *mut GpImage);
+        DrawIconEx(dc, x, y, icon, px, px, 0, null_mut(), DI_NORMAL);
+        return;
+    }
+    GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipDrawImageRectI(g, src as *mut GpImage, x, y, px, px);
+    GdipDeleteGraphics(g);
     GdipDisposeImage(src as *mut GpImage);
-    out
 }
 
 /// Recreate cached app icons after the size changes so they remain crisp.
@@ -1398,12 +1373,6 @@ unsafe fn reload_icons() {
         }
     });
     EXE_ICONS.with_borrow_mut(|icons| {
-        for icon in icons.values() {
-            if !icon.is_null() { DestroyIcon(*icon); }
-        }
-        icons.clear();
-    });
-    SCALED_ICONS.with_borrow_mut(|icons| {
         for icon in icons.values() {
             if !icon.is_null() { DestroyIcon(*icon); }
         }
@@ -2956,7 +2925,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
             let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
             if !ic.is_null() {
-                DrawIconEx(dc, cx - isz / 2, mid - isz / 2, icon_at(ic, isz), isz, isz, 0, null_mut(), DI_NORMAL);
+                draw_icon(dc, cx - isz / 2, mid - isz / 2, ic, isz);
             }
             if let Some(n) = badges::count(&b.aumid, &b.exe) {
                 let d = sc(13).min(cr.right - sc(4)).max(sc(9));
@@ -2994,7 +2963,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(y, sc(24)), pal().bg, pal().hover, sc(8));
             if !ti.icon.is_null() {
                 let size = icon_sc(16);
-                DrawIconEx(dc, cx - size / 2, y + (sc(24) - size) / 2, icon_at(ti.icon, size), size, size, 0, null_mut(), DI_NORMAL);
+                draw_icon(dc, cx - size / 2, y + (sc(24) - size) / 2, ti.icon, size);
             }
         }
     });
@@ -3274,7 +3243,7 @@ unsafe fn paint(hwnd: HWND) {
             // squeezes on click, grows in when new, lifts a pixel on hover
             let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
             if !ic.is_null() {
-                DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, icon_at(ic, isz), isz, isz, 0, null_mut(), DI_NORMAL);
+                draw_icon(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz);
             }
             if let Some(n) = badges::count(&b.aumid, &b.exe) {
                 // the red circle with the number of unread notifications, kept inside the button and the bar
@@ -3321,7 +3290,7 @@ unsafe fn paint(hwnd: HWND) {
             glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(x, sc(24)), pal().bg, pal().hover, sc(8));
             if !ti.icon.is_null() {
                 let size = icon_sc(16);
-                DrawIconEx(dc, x + (sc(24) - size) / 2, mid - size / 2, icon_at(ti.icon, size), size, size, 0, null_mut(), DI_NORMAL);
+                draw_icon(dc, x + (sc(24) - size) / 2, mid - size / 2, ti.icon, size);
             }
         }
     });

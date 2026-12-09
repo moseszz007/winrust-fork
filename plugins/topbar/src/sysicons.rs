@@ -1,48 +1,64 @@
-//! The small system icons beside the clock: Explorer by default, plus whatever the user adds with the + button
-//! (%ProgramData%\WinRust\system-icons.txt, one path per line).
+//! White outline buttons in Start's footer: file manager, system folders and settings the user adds with the + button
+//! (%ProgramData%\WinRust\start-buttons.txt, one place key per line).
 use super::*;
 
-static CACHE: std::sync::Mutex<Option<(u64, Vec<String>)>> = std::sync::Mutex::new(None);
+/// The places the + menu offers: key, a Segoe Fluent glyph, and the shell target ("" = the file manager, which is a
+/// program rather than a shell address).
+const PLACES: [(&str, &str, &str); 9] = [
+    ("explorer", "\u{E838}", ""),
+    ("docs", "\u{E8A5}", r"shell:Personal"),
+    ("downloads", "\u{E896}", r"shell:Downloads"),
+    ("pictures", "\u{E91B}", r"shell:My Pictures"),
+    ("music", "\u{E8D6}", r"shell:My Music"),
+    ("videos", "\u{E714}", r"shell:My Video"),
+    ("computer", "\u{E7F4}", r"shell:MyComputerFolder"),
+    ("settings", "\u{E713}", "ms-settings:"),
+    ("recycle", "\u{E74D}", r"shell:RecycleBinFolder"),
+];
 
-fn config() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join(r"WinRust\system-icons.txt")
+fn file() -> PathBuf {
+    PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join(r"WinRust\start-buttons.txt")
 }
 
-fn default_explorer() -> String {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    format!(r"{root}\explorer.exe")
-}
-
-/// The configured paths; a missing file means just the file manager. Re-read only when the file changes.
-pub fn list() -> Vec<String> {
-    let p = config();
-    let mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let mut c = CACHE.lock().unwrap();
-    if let Some((_, v)) = c.as_ref().filter(|(m, _)| *m == mtime) {
-        return v.clone();
+/// The added places in order; a missing file means just the file manager.
+pub fn list() -> Vec<&'static str> {
+    let p = file();
+    if !p.is_file() {
+        return vec!["explorer"];
     }
-    let v: Vec<String> = if !p.is_file() {
-        vec![default_explorer()]
-    } else {
-        std::fs::read_to_string(&p).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
-    };
-    *c = Some((mtime, v.clone()));
+    let mut v: Vec<&'static str> = std::fs::read_to_string(p)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter_map(|l| PLACES.iter().find(|(k, _, _)| k.eq_ignore_ascii_case(l)).map(|(k, _, _)| *k))
+        .collect();
+    if v.is_empty() {
+        v.push("explorer");
+    }
     v
 }
 
-fn save(lines: &[String]) {
-    let p = config();
+pub fn count() -> usize {
+    list().len()
+}
+
+fn save(keys: &[&'static str]) {
+    let p = file();
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let _ = std::fs::write(p, lines.join("\n") + "\n");
-    *CACHE.lock().unwrap() = None;
+    let _ = std::fs::write(p, keys.join("\n") + "\n");
 }
 
-pub fn add(path: &str) {
+pub fn add(key: &str) {
     let mut v = list();
-    if !v.iter().any(|p| p.eq_ignore_ascii_case(path)) {
-        v.push(path.to_string());
+    if v.len() >= 6 {
+        return; // the footer has room for six places and the +
+    }
+    if !v.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+        if let Some((k, _, _)) = PLACES.iter().find(|(k, _, _)| k.eq_ignore_ascii_case(key)) {
+            v.push(k);
+        }
         save(&v);
     }
 }
@@ -55,90 +71,93 @@ pub fn remove(i: usize) {
     }
 }
 
-pub fn width() -> i32 {
-    if cfg!(test) {
-        return 0; // unit tests must not depend on the machine's system-icons.txt
+/// The i-th button's glyph.
+pub fn glyph(i: usize) -> &'static str {
+    list().get(i).and_then(|k| PLACES.iter().find(|(p, _, _)| p == k)).map_or("\u{E8B7}", |(_, g, _)| *g)
+}
+
+fn label_of(key: &str) -> &'static str {
+    match key {
+        "explorer" => t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器"),
+        "docs" => t!("Документы", "Documents", ja: "ドキュメント", pt: "Documentos", zh: "文档"),
+        "downloads" => t!("Загрузки", "Downloads", ja: "ダウンロード", pt: "Downloads", zh: "下载"),
+        "pictures" => t!("Изображения", "Pictures", ja: "ピクチャ", pt: "Imagens", zh: "图片"),
+        "music" => t!("Музыка", "Music", ja: "ミュージック", pt: "Música", zh: "音乐"),
+        "videos" => t!("Видео", "Videos", ja: "ビデオ", pt: "Vídeos", zh: "视频"),
+        "computer" => t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑"),
+        "settings" => t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置"),
+        "recycle" => t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站"),
+        _ => "",
     }
-    (list().len() as i32 + 1) * sc(22) // one slot per icon and one for the + button
 }
 
-pub fn count() -> usize {
-    list().len()
-}
-
-/// A custom icon at exactly the drawn size, loaded once per path.
-pub unsafe fn icon(path: &str, px: i32) -> HICON {
-    thread_local! {
-        static CACHE: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new());
-    }
-    CACHE.with_borrow_mut(|m| {
-        *m.entry(path.to_string()).or_insert_with(|| {
-            let ic = item_icon(path, px);
-            if !ic.is_null() {
-                return ic;
-            }
-            let w = wide(path);
-            let t = lnk_target(&w);
-            lnk_icon(&w, &t)
-        })
-    })
-}
-
-/// The file picker for a new icon: programs, shortcuts and scripts.
-pub unsafe fn pick(owner: HWND) -> Option<String> {
-    use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW};
-    let filter: Vec<u16> = t!("Программы и ярлыки", "Programs and shortcuts", ja: "プログラムとショートカット", pt: "Programas e atalhos", zh: "程序和快捷方式")
-        .encode_utf16()
-        .chain([0])
-        .chain("*.exe;*.lnk;*.bat;*.cmd".encode_utf16())
-        .chain([0, 0])
-        .chain(t!("Все файлы", "All files", ja: "すべてのファイル", pt: "Todos os arquivos", zh: "所有文件").encode_utf16())
-        .chain([0])
-        .chain("*.*".encode_utf16())
-        .chain([0, 0])
-        .collect();
-    let title = wide(t!("Добавить системную иконку", "Add a system icon", ja: "システム アイコンを追加", pt: "Adicionar um ícone do sistema", zh: "添加系统图标"));
-    let mut file = [0u16; 1024];
-    let mut ofn: OPENFILENAMEW = zeroed();
-    ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-    ofn.hwndOwner = owner;
-    ofn.lpstrFilter = filter.as_ptr();
-    ofn.lpstrFile = file.as_mut_ptr();
-    ofn.nMaxFile = file.len() as u32;
-    ofn.lpstrTitle = title.as_ptr();
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
-    (GetOpenFileNameW(&mut ofn) != 0).then(|| wstr_of(&file))
-}
-
-/// Opens the i-th custom icon with the usual file/URL handling.
+/// Runs the i-th button: the file manager, a shell folder, or a Settings page.
 pub unsafe fn run(i: usize) {
-    if let Some(p) = list().get(i) {
-        open(&wide(p));
+    let Some(key) = list().get(i).copied() else { return };
+    if key == "explorer" {
+        // the installed file manager, else Windows Explorer
+        let rx = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"rust-explorer\rust-explorer.exe")).filter(|p| p.is_file());
+        let path = rx.unwrap_or_else(|| PathBuf::from(r"C:\Windows\explorer.exe"));
+        let _ = std::process::Command::new(path).spawn();
+        return;
+    }
+    if let Some((_, _, target)) = PLACES.iter().find(|(k, _, _)| *k == key) {
+        if !target.is_empty() {
+            open(&wide(target));
+        }
     }
 }
 
-/// Right-click menu of an icon: open it, or take it off the bar.
+/// The + menu: every place not on the bar yet.
+pub unsafe fn add_menu(owner: HWND) {
+    if list().len() >= 6 {
+        return;
+    }
+    let have = list();
+    let m = CreatePopupMenu();
+    if m.is_null() {
+        return;
+    }
+    let mut ids: Vec<(&'static str, usize)> = Vec::new();
+    for (i, (key, _, _)) in PLACES.iter().enumerate() {
+        if have.iter().any(|k| k == key) {
+            continue;
+        }
+        let id = 100 + i;
+        AppendMenuW(m, 0, id, wide(label_of(key)).as_ptr());
+        ids.push((key, id));
+    }
+    if ids.is_empty() {
+        DestroyMenu(m);
+        return;
+    }
+    let mut pt: POINT = zeroed();
+    GetCursorPos(&mut pt);
+    let cmd = TrackPopupMenu(m, 0x0100 /* TPM_RETURNCMD */ | 0x0002, pt.x, pt.y, 0, owner, null());
+    DestroyMenu(m);
+    if let Some((key, _)) = ids.iter().find(|(_, id)| *id as i32 == cmd) {
+        add(key);
+        InvalidateRect(owner, null(), 0);
+    }
+}
+
+/// Right-click menu of a button: open it, or take it off.
 pub unsafe fn menu(owner: HWND, i: usize) {
     let m = CreatePopupMenu();
     if m.is_null() {
         return;
     }
-    AppendMenuW(m, MF_STRING, 1, wide(t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开")).as_ptr());
-    AppendMenuW(m, MF_SEPARATOR, 0, null());
-    AppendMenuW(m, MF_STRING, 2, wide(t!("Убрать с панели", "Remove from the bar", ja: "バーから削除", pt: "Remover da barra", zh: "从任务栏移除")).as_ptr());
+    AppendMenuW(m, 0, 1, wide(t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开")).as_ptr());
+    AppendMenuW(m, 0x0800 /* MF_SEPARATOR */, 0, null());
+    AppendMenuW(m, 0, 2, wide(t!("Убрать с панели", "Remove from the bar", ja: "バーから削除", pt: "Remover da barra", zh: "从任务栏移除")).as_ptr());
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
-    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner, null());
+    let cmd = TrackPopupMenu(m, 0x0100 | 0x0002, pt.x, pt.y, 0, owner, null());
     DestroyMenu(m);
     match cmd {
         1 => run(i),
         2 => remove(i),
         _ => {}
     }
-    InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
-}
-
-/// One-line tooltip: the file's name.
-pub fn label(i: usize) -> String {
-    list().get(i).map(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| p.clone())).unwrap_or_default()
+    InvalidateRect(owner, null(), 0);
 }

@@ -39,6 +39,8 @@ enum Act {
     NoteClear,
     App(usize), // index into the filtered list
     Recent(usize), // a recent document in the Recommended block
+    SysIcon(usize), // a system place in Start's footer
+    SysPlus,    // the + button that adds one
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
@@ -209,6 +211,11 @@ fn rec_cell(i: usize, w: i32, ly: i32) -> RECT {
     let (col, row) = ((i % 2) as i32, (i / 2) as i32);
     let (x, y) = (20 + col * (cw + gap), ly + 22 + row * 36);
     r(x, y, x + cw, y + 34)
+}
+
+/// Left edge of Start's footer buttons: the system places and the +, left of the four power buttons.
+fn footer_x(w: i32) -> i32 {
+    w - 16 - 4 * 44 - 10 - (sysicons::count() as i32 + 1) * 38
 }
 
 thread_local! {
@@ -1138,6 +1145,10 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.push((r(w - 96, 24, w - 64, 52), Act::Store)); // the bag, right of the search field
             }
             v.extend((0..4u8).map(|i| (r(w - 16 - 4 * 44 + 44 * i as i32, h - 52, w - 16 - 4 * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(i))));
+            let n = sysicons::count() as i32;
+            let x0 = footer_x(w);
+            v.extend((0..n).map(|i| (r(x0 + 38 * i, h - 52, x0 + 38 * i + 34, h - 12), Act::SysIcon(i as usize))));
+            v.push((r(x0 + 38 * n, h - 52, x0 + 38 * n + 34, h - 12), Act::SysPlus));
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
             v
         }
@@ -1712,6 +1723,12 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 close();
                 open(&wide(&p));
             }
+        }
+        Act::SysIcon(i) => {
+            sysicons::run(i);
+        }
+        Act::SysPlus => {
+            sysicons::add_menu(FH.get());
         }
         Act::Power(p) => {
             if p >= 2 && CONFIRM.get() != p as i32 {
@@ -2440,6 +2457,16 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         SelectObject(dc, f_txt);
                         text(dc, &it.name, RECT { left: rc.left + sc(34), top: rc.top, right: rc.right - sc(8), bottom: rc.bottom }, pal().text, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER);
                     }
+                    Act::SysIcon(i) => {
+                        g(*a, *rc, pal().bg, pal().hover, sc(8));
+                        SelectObject(dc, f_glyph);
+                        text(dc, sysicons::glyph(i), *rc, pal().text, DT_CENTER | DT_VCENTER);
+                    }
+                    Act::SysPlus => {
+                        g(*a, *rc, pal().bg, pal().hover, sc(8));
+                        SelectObject(dc, f_glyph);
+                        text(dc, "\u{E710}", *rc, pal().dim, DT_CENTER | DT_VCENTER);
+                    }
                     Act::Power(p) => {
                         let armed = CONFIRM.get() == p as i32;
                         glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
@@ -2463,7 +2490,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_glyph);
             text(dc, "\u{E77B}", av, pal().text, DT_CENTER | DT_VCENTER);
             SelectObject(dc, f_txt);
-            text(dc, &label, r(58, h - 52, w - 210, h - 12), pal().text, DT_LEFT | DT_VCENTER);
+            text(dc, &label, r(58, h - 52, footer_x(w) - 10, h - 12), pal().text, DT_LEFT | DT_VCENTER);
         }
     }
 
@@ -2572,6 +2599,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
+                (Kind::Start, Some((_, Act::SysIcon(i)))) => sysicons::menu(hw, i),
                 (Kind::Start, Some((_, Act::Power(2)))) => {
                     let mut at = POINT { x, y };
                     ClientToScreen(hw, &mut at);

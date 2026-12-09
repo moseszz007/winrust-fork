@@ -38,6 +38,7 @@ enum Act {
     NoteOpen(u32), // read it in full (#339)
     NoteClear,
     App(usize), // index into the filtered list
+    Recent(usize), // a recent document in the Recommended block
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
@@ -141,23 +142,73 @@ unsafe fn start_icon(path: &Vec<u16>, px: i32) -> HICON {
     })
 }
 
-/// The Start layout: how many pinned apps fit the grid, where the "All apps" list starts, and how many rows it shows.
-/// Pins make a grid at the top (up to two rows); folders are a section at the end of the list.
-fn start_layout(f: &[usize], w: i32, h: i32) -> (usize, i32, i32) {
-    let typed = !QUERY.with_borrow(|q| q.is_empty());
-    let pins = if typed { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(8) };
-    let grid_h = ((pins as i32 + 3) / 4) * 78;
-    let list_y = if typed { 66 } else if pins > 0 { 84 + grid_h + 26 } else { 84 };
-    let rows = ((h - list_y - 64) / 40).max(1);
-    let _ = w;
-    (pins, list_y, rows)
+/// Columns of the pinned grid: Windows 11's six in a 640 px panel.
+const START_COLS: i32 = 6;
+
+/// Where everything in Start sits this frame.
+struct StartLayout {
+    pins: usize,   // pinned tiles drawn in the grid
+    rec_y: i32,    // top of the "Recommended" block (its header row)
+    rec_rows: i32, // rows of recent items, 0 = the block is hidden
+    list_y: i32,   // top of the first "All apps" row
+    rows: i32,     // "All apps" rows that fit
 }
 
-/// A pinned app's grid cell: four columns across the panel.
+/// A recent document's icon at the drawn size, loaded once per path.
+unsafe fn recent_icon(path: &str, px: i32) -> HICON {
+    thread_local! {
+        static C: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new());
+    }
+    C.with_borrow_mut(|m| *m.entry(path.to_string()).or_insert_with(|| item_icon(path, px)))
+}
+
+/// The Start layout: pinned grid, the Recommended block, then the all-apps list.
+fn start_layout(f: &[usize], w: i32, h: i32) -> StartLayout {
+    let typed = !QUERY.with_borrow(|q| q.is_empty());
+    let pins = if typed { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(18) };
+    let grid_rows = (pins as i32 + START_COLS - 1) / START_COLS;
+    let grid_h = grid_rows * 88;
+    let rec_n = if typed { 0 } else { recent::count() };
+    // three rows of two when the grid is one row high, fewer when it grows, none when it fills the panel
+    let rec_rows = if rec_n == 0 {
+        0
+    } else if pins <= START_COLS as usize {
+        ((rec_n.min(6) as i32) + 1) / 2
+    } else if pins <= 2 * START_COLS as usize {
+        ((rec_n.min(4) as i32) + 1) / 2
+    } else {
+        0
+    };
+    let rec_y = if pins > 0 { 84 + grid_h + 26 } else { 84 };
+    let rec_bottom = if rec_rows > 0 { rec_y + 22 + rec_rows * 36 } else { rec_y };
+    let list_y = if typed {
+        66
+    } else if rec_rows > 0 {
+        rec_bottom + 38
+    } else if pins > 0 {
+        84 + grid_h + 26
+    } else {
+        84
+    };
+    let rows = ((h - list_y - 64) / 40).max(1);
+    let _ = w;
+    StartLayout { pins, rec_y, rec_rows, list_y, rows }
+}
+
+/// A pinned app's grid cell: six columns across the panel.
 fn pin_cell(i: usize, w: i32) -> RECT {
-    let cell = (w - 40 - 3 * 8) / 4;
-    let (col, row) = ((i % 4) as i32, (i / 4) as i32);
-    r(20 + col * (cell + 8), 84 + row * 78, 20 + col * (cell + 8) + cell, 84 + row * 78 + 78)
+    let cell = (w - 40 - (START_COLS - 1) * 8) / START_COLS;
+    let (col, row) = ((i as i32) % START_COLS, (i as i32) / START_COLS);
+    r(20 + col * (cell + 8), 84 + row * 88, 20 + col * (cell + 8) + cell, 84 + row * 88 + 88)
+}
+
+/// A recent document's cell: two columns of 36 px rows.
+fn rec_cell(i: usize, w: i32, ly: i32) -> RECT {
+    let gap = 12;
+    let cw = (w - 40 - gap) / 2;
+    let (col, row) = ((i % 2) as i32, (i / 2) as i32);
+    let (x, y) = (20 + col * (cw + gap), ly + 22 + row * 36);
+    r(x, y, x + cw, y + 34)
 }
 
 thread_local! {
@@ -176,7 +227,8 @@ thread_local! {
     static SELALL: Cell<bool> = const { Cell::new(false) }; // Ctrl+A in the search: the next key replaces the query
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
     static START_ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // the pinned tiles, loaded at their drawn size
-    static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
+    static SEL: Cell<usize> = const { Cell::new(usize::MAX) }; // Start: the row Enter opens (arrow keys move it)
+    static START_H: Cell<i32> = const { Cell::new(720) }; // Start's height for this screen, set when it opens
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
     static MENU_X: Cell<i32> = const { Cell::new(0) };
@@ -808,7 +860,7 @@ fn size(k: Kind) -> (i32, i32) {
         Kind::Quick => (360, 448 + 44 * sliders()),
         Kind::Cal => (330, CAL_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
-        Kind::Start => (560, 640),
+        Kind::Start => (640, START_H.get()),
         Kind::Menu => (MW, menu_rows().1),
         Kind::Audio => (360, 56 + 46 * crate::audio::devices().len() as i32),
         Kind::Batteries => {
@@ -1072,9 +1124,12 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         }
         Kind::Start => {
             let f = filtered();
-            let (pins, ly, rows) = start_layout(&f, w, h);
+            let StartLayout { pins, rec_y, rec_rows, list_y: ly, rows } = start_layout(&f, w, h);
             let s = SCROLL.get();
             let mut v: Vec<(RECT, Act)> = (0..pins).map(|i| (pin_cell(i, w), Act::App(i))).collect();
+            if QUERY.with_borrow(|q| q.is_empty()) {
+                v.extend((0..(rec_rows * 2).min(recent::count() as i32)).map(|i| (rec_cell(i as usize, w, rec_y), Act::Recent(i as usize))));
+            }
             v.extend((0..rows).filter_map(|i| {
                 let j = pins + s + i as usize;
                 (j < f.len()).then(|| (r(12, ly + 40 * i, w - 12, ly + 40 * (i + 1)), Act::App(j)))
@@ -1367,6 +1422,12 @@ pub fn toggle(k: Kind) {
             }
             _ => {}
         }
+        if k == Kind::Start {
+            // the panel fills the screen's height less the bar, so a 720 px Start still fits a 768 px display
+            let room = GetSystemMetrics(SM_CYSCREEN) - sc(56);
+            START_H.set(((room as f32 / SCALE.get()) as i32).clamp(420, 720));
+            recent::refresh(); // show what was opened since the last time
+        }
         let (w, h) = (sc(size(k).0), sc(size(k).1));
         let sw = GetSystemMetrics(SM_CXSCREEN);
         let x = if vert() { side_x(w) } else { match k {
@@ -1377,7 +1438,13 @@ pub fn toggle(k: Kind) {
         let class = wide("topbar_fly");
         // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
         // showed on a side bar (#271)
-        let fy = if vert() && k == Kind::Menu { (MENU_X.get() - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(8)).max(sc(8)) } else { pop_y(h) }; // above the bar (below it at the top of the screen)
+        let fy = if vert() && k == Kind::Menu {
+            (MENU_X.get() - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(8)).max(sc(8))
+        } else if k == Kind::Start {
+            pop_y(h).max(sc(8))
+        } else {
+            pop_y(h)
+        }; // above the bar (below it at the top of the screen)
         let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, fy + sc(14), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // starts invisible, anim_step fades it in
         if k == Kind::Start {
@@ -1389,7 +1456,7 @@ pub fn toggle(k: Kind) {
         }
         FIN.set((x, fy));
         T0.set(now_ms());
-        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(20), rr(20)), 1);
         FH.set(hw);
         FLY.set(Some(k));
         ShowWindow(hw, SW_SHOW);
@@ -1639,6 +1706,13 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 close();
             }
         }
+        Act::Recent(i) => {
+            let path = recent::list().get(i).map(|it| it.path.clone());
+            if let Some(p) = path {
+                close();
+                open(&wide(&p));
+            }
+        }
         Act::Power(p) => {
             if p >= 2 && CONFIRM.get() != p as i32 {
                 CONFIRM.set(p as i32); // first click only arms it
@@ -1701,8 +1775,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
     BUSY.set(false);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
     let old = SelectObject(dc, bmp);
-    fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
-    fill(dc, inset(cr, 1), pal().bg, sc(16));
+    fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(20));
+    fill(dc, inset(cr, 1), pal().bg, sc(20));
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let gface = wide(winrust_common::style::icon_face());
@@ -2257,12 +2331,15 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 SelectObject(dc, f_txt);
             }
             let f = filtered();
-            let (pins, ly, _rows) = start_layout(&f, w, h);
+            let StartLayout { pins, rec_y, rec_rows, list_y: ly, rows: _rows } = start_layout(&f, w, h);
             let q_empty = q.is_empty();
             if q_empty {
                 SelectObject(dc, f_semi);
                 if pins > 0 {
                     text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 58, w - 24, 82), pal().text, DT_LEFT);
+                }
+                if rec_rows > 0 {
+                    text(dc, t!("Рекомендуем", "Recommended", ja: "おすすめ", pt: "Recomendados", zh: "推荐"), r(24, rec_y, w - 24, rec_y + 22), pal().text, DT_LEFT);
                 }
                 text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
                 SelectObject(dc, f_txt);
@@ -2299,14 +2376,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let ic = icon_of_path(&app.1);
                         if i < pins {
                             // pinned app: a tile in the grid, icon over a centred label
-                            let sz = sc(34);
+                            let sz = sc(32);
                             let ix = rc.left + (rc.right - rc.left - sz) / 2;
                             let ic = start_icon(&app.1, sz);
                             if !ic.is_null() {
-                                DrawIconEx(dc, ix, rc.top + sc(8), ic, sz, sz, 0, null_mut(), DI_NORMAL);
+                                DrawIconEx(dc, ix, rc.top + sc(10), ic, sz, sz, 0, null_mut(), DI_NORMAL);
                             }
                             SelectObject(dc, f_txt);
-                            text(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(48), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                            text(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(46), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
                             continue;
                         }
                         let path = wstr(&app.1);
@@ -2352,6 +2429,17 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         text(dc, &kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_txt);
                     }
+                    Act::Recent(i) => {
+                        let items = recent::list();
+                        let Some(it) = items.get(i) else { continue };
+                        g(*a, *rc, pal().bg, pal().hover, sc(8));
+                        let ic = recent_icon(&it.path, sc(22));
+                        if !ic.is_null() {
+                            DrawIconEx(dc, rc.left + sc(6), (rc.top + rc.bottom - sc(20)) / 2, ic, sc(20), sc(20), 0, null_mut(), DI_NORMAL);
+                        }
+                        SelectObject(dc, f_txt);
+                        text(dc, &it.name, RECT { left: rc.left + sc(34), top: rc.top, right: rc.right - sc(8), bottom: rc.bottom }, pal().text, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER);
+                    }
                     Act::Power(p) => {
                         let armed = CONFIRM.get() == p as i32;
                         glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
@@ -2361,15 +2449,21 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     _ => {}
                 }
             }
-            SelectObject(dc, f_small);
+            // profile bar: avatar, name, and the note / "click again" hint in place of the name
+            let user = std::env::var("USERNAME").unwrap_or_default();
             let note = NOTE.with_borrow(|n| n.clone());
-            let hint = match CONFIRM.get() {
+            let label = match CONFIRM.get() {
                 2 => t!("Нажмите ещё раз для перезагрузки", "Click again to restart", ja: "もう一度クリックで再起動", pt: "Clique de novo para reiniciar", zh: "再次点击以重启").to_string(),
                 3 => t!("Нажмите ещё раз для выключения", "Click again to shut down", ja: "もう一度クリックでシャットダウン", pt: "Clique de novo para desligar", zh: "再次点击以关机").to_string(),
                 _ if !note.is_empty() => note,
-                _ => std::env::var("USERNAME").unwrap_or_default(),
+                _ => user,
             };
-            text(dc, &hint, r(24, h - 52, w - 200, h - 12), pal().dim, DT_LEFT);
+            let av = RECT { left: sc(20), top: h - sc(47), right: sc(50), bottom: h - sc(17) };
+            fill(dc, av, mix(pal().bg, pal().text, 0.14), sc(30));
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E77B}", av, pal().text, DT_CENTER | DT_VCENTER);
+            SelectObject(dc, f_txt);
+            text(dc, &label, r(58, h - 52, w - 210, h - 12), pal().text, DT_LEFT | DT_VCENTER);
         }
     }
 
@@ -2438,7 +2532,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let y = pop_y(h);
                 FIN.set((x, y));
                 SetWindowPos(hw, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(20), rr(20)), 1);
             }
             InvalidateRect(hw, null(), 0);
         }
@@ -2530,7 +2624,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 Kind::Start => {
                     let f = filtered();
                     let (sw, sh) = size(Kind::Start);
-                    let (pins, _, rows) = start_layout(&f, sw, sh);
+                    let StartLayout { pins, rows, .. } = start_layout(&f, sw, sh);
                     let max = f.len().saturating_sub(pins).saturating_sub(rows as usize);
                     SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(max) });
                 }
@@ -2553,7 +2647,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 SEL.set(s);
                 let f = filtered();
                 let (sw, sh) = size(Kind::Start);
-                let (pins, _, rows) = start_layout(&f, sw, sh);
+                let StartLayout { pins, rows, .. } = start_layout(&f, sw, sh);
                 if s < pins {
                     SCROLL.set(0);
                 } else {

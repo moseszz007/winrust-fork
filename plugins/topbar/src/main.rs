@@ -35,6 +35,7 @@ mod notif; // notifications under the calendar
 mod badges; // circles with the unread count on app buttons
 mod audio; // playback devices for the Quick Settings panel
 mod sysicons; // the user's own small icons beside the clock
+mod recent; // recent documents for Start's "Recommended" block
 mod wireless; // battery chips of BatteryHub's devices
 mod thumbs;
 mod wmi;

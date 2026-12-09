@@ -79,14 +79,18 @@ const GAP: i32 = 4;
 
 /// The width the widgets take on the bar (0 without any, or on a side bar).
 pub(crate) fn width() -> i32 {
+    let wx = weather::width();
     let t = texts();
-    if t.is_empty() || vert() {
+    if vert() || (t.is_empty() && wx == 0) {
         return 0;
     }
     unsafe {
         let [_, f_small, _, _] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
-        let w: i32 = t.iter().map(|s| text_size(dc, f_small, s).0 + 2 * sc(PAD) + sc(GAP)).sum();
+        let mut w: i32 = t.iter().map(|s| text_size(dc, f_small, s).0 + 2 * sc(PAD) + sc(GAP)).sum();
+        if wx > 0 {
+            w += wx + sc(GAP);
+        }
         DeleteDC(dc);
         w + sc(GAP)
     }
@@ -94,7 +98,8 @@ pub(crate) fn width() -> i32 {
 
 pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {
     let t = texts();
-    if t.is_empty() || vert() {
+    let wx = weather::width();
+    if vert() || (t.is_empty() && wx == 0) {
         return;
     }
     let [_, f_small, _, _] = bar_fonts();
@@ -106,6 +111,9 @@ pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {
         SelectObject(dc, f_small);
         text(dc, s, RECT { left: x, top: pt, right: x + w, bottom: pb }, pal().text, DT_CENTER);
         x += w + sc(GAP);
+    }
+    if wx > 0 {
+        weather::paint(dc, x, top, bot);
     }
 }
 

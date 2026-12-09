@@ -119,7 +119,7 @@ static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (
 /// An icon for Start's pinned grid at exactly the drawn size (`px`): 24 px icons stretched to 34 look blurry.
 unsafe fn start_icon(path: &Vec<u16>, px: i32) -> HICON {
     START_ICONS.with_borrow_mut(|m| {
-        *m.entry(path.clone()).or_insert_with(|| unsafe {
+        *m.entry((path.clone(), px)).or_insert_with(|| unsafe {
             let shown = wstr(path);
             if shown.starts_with("shell:") || shown.to_lowercase().ends_with(".exe") {
                 let ic = item_icon(&shown, px);
@@ -129,6 +129,15 @@ unsafe fn start_icon(path: &Vec<u16>, px: i32) -> HICON {
             }
             let id = lnk_aumid(path);
             if !id.is_empty() {
+                // a Chromium web app: its shortcut names the app's own .ico, not the browser's icon AppsFolder returns
+                if is_pwa_id(&id) {
+                    if let Some(icon) = lnk_icon_file(path) {
+                        let ic = item_icon(&icon, px);
+                        if !ic.is_null() {
+                            return ic;
+                        }
+                    }
+                }
                 let ic = item_icon(&format!(r"shell:AppsFolder\{id}"), px);
                 if !ic.is_null() {
                     return ic;
@@ -233,7 +242,7 @@ thread_local! {
     static SCROLL: Cell<usize> = const { Cell::new(0) };
     static SELALL: Cell<bool> = const { Cell::new(false) }; // Ctrl+A in the search: the next key replaces the query
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
-    static START_ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // the pinned tiles, loaded at their drawn size
+    static START_ICONS: RefCell<HashMap<(Vec<u16>, i32), HICON>> = RefCell::new(HashMap::new()); // the pinned tiles, by path and drawn size
     static SEL: Cell<usize> = const { Cell::new(usize::MAX) }; // Start: the row Enter opens (arrow keys move it)
     static START_H: Cell<i32> = const { Cell::new(720) }; // Start's height for this screen, set when it opens
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
@@ -2450,7 +2459,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let items = recent::list();
                         let Some(it) = items.get(i) else { continue };
                         g(*a, *rc, pal().bg, pal().hover, sc(8));
-                        let ic = recent_icon(&it.path, sc(22));
+                        let ic = recent_icon(&it.path, sc(20));
                         if !ic.is_null() {
                             DrawIconEx(dc, rc.left + sc(6), (rc.top + rc.bottom - sc(20)) / 2, ic, sc(20), sc(20), 0, null_mut(), DI_NORMAL);
                         }

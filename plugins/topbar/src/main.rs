@@ -58,6 +58,8 @@ use windows_sys::Win32::{
             FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
             GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias,
             GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipFillEllipse, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, UnitPixel,
+            GdipCreateBitmapFromHICON, GdipCreateBitmapFromScan0, GdipCreateHICONFromBitmap, GdipDisposeImage, GdipDrawImageRectI, GdipGetImageGraphicsContext, GdipSetInterpolationMode,
+            GpBitmap, GpImage, InterpolationModeHighQualityBicubic,
         },
     },
     NetworkManagement::WiFi::*,
@@ -484,7 +486,7 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     }
                     if !ti.icon.is_null() {
                         // 16 logical px, the small-icon size apps make theirs for: any other size gets resampled and blurs
-                        DrawIconEx(dc, x + sc(19) - sc(16) / 2, y + sc(18) - sc(16) / 2, ti.icon, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
+                        DrawIconEx(dc, x + sc(19) - sc(16) / 2, y + sc(18) - sc(16) / 2, icon_at(ti.icon, sc(16)), sc(16), sc(16), 0, null_mut(), DI_NORMAL);
                     }
                 }
             });
@@ -1215,6 +1217,15 @@ unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
     // shell:AppsFolder path or an exe without an icon of its own
     let id = lnk_aumid(lnk);
     if !id.is_empty() {
+        // a Chromium web app: its shortcut names the app's own .ico, while AppsFolder answers with the browser's icon
+        if is_pwa_id(&id) {
+            if let Some(icon) = lnk_icon_file(lnk) {
+                let ic = item_icon(&icon, icon_px());
+                if !ic.is_null() {
+                    return ic;
+                }
+            }
+        }
         let ic = item_icon(&format!(r"shell:AppsFolder\{id}"), icon_px());
         if !ic.is_null() {
             return ic;
@@ -1276,6 +1287,75 @@ unsafe fn item_icon(path: &str, px: i32) -> HICON {
 
 thread_local! {
     static EXE_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new()); // crisp icons of running apps, by exe
+    static SCALED_ICONS: RefCell<HashMap<(isize, i32), HICON>> = RefCell::new(HashMap::new()); // icons resampled to a drawn size
+}
+
+/// `icon` at exactly `px`: itself when it already is that size, else a high-quality GDI+ resample. DrawIconEx squeezes
+/// icons with nearest colours, which made a 32 px icon on a 16 px tray slot and a shrinking button look pixelated.
+unsafe fn icon_at(icon: HICON, px: i32) -> HICON {
+    if icon.is_null() || px <= 0 {
+        return icon;
+    }
+    let mut ii: ICONINFO = zeroed();
+    if GetIconInfo(icon, &mut ii) == 0 {
+        return icon;
+    }
+    let mut bm: BITMAP = zeroed();
+    let own = if ii.hbmColor.is_null() { 0 } else { GetObjectW(ii.hbmColor, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) };
+    if !ii.hbmColor.is_null() {
+        DeleteObject(ii.hbmColor);
+    }
+    if !ii.hbmMask.is_null() {
+        DeleteObject(ii.hbmMask);
+    }
+    if own == 0 || bm.bmWidth == px {
+        return icon;
+    }
+    let key = (icon as isize, px);
+    if let Some(h) = SCALED_ICONS.with_borrow(|m| m.get(&key).copied()) {
+        return h;
+    }
+    let h = scale_icon(icon, px);
+    if !h.is_null() && h != icon {
+        SCALED_ICONS.with_borrow_mut(|m| {
+            if m.len() > 256 {
+                m.clear(); // the handles in it are destroyed only on a size change, so this is just a bound
+            }
+            m.insert(key, h);
+        });
+    }
+    h
+}
+
+/// A 32-bit copy of `icon` at `px`, drawn by GDI+ so the edges stay smooth.
+unsafe fn scale_icon(icon: HICON, px: i32) -> HICON {
+    let mut src: *mut GpBitmap = null_mut();
+    if GdipCreateBitmapFromHICON(icon, &mut src) != 0 || src.is_null() {
+        return icon;
+    }
+    let mut dst: *mut GpBitmap = null_mut();
+    let mut g: *mut GpGraphics = null_mut();
+    let mut out = icon;
+    if GdipCreateBitmapFromScan0(px, px, 0, 0x0026_200A, null(), &mut dst) == 0
+        && !dst.is_null()
+        && GdipGetImageGraphicsContext(dst as *mut GpImage, &mut g) == 0
+        && !g.is_null()
+    {
+        GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        GdipDrawImageRectI(g, src as *mut GpImage, 0, 0, px, px);
+        GdipDeleteGraphics(g);
+        let mut h: HICON = null_mut();
+        if GdipCreateHICONFromBitmap(dst, &mut h) == 0 && !h.is_null() {
+            out = h;
+        }
+    }
+    if !dst.is_null() {
+        GdipDisposeImage(dst as *mut GpImage);
+    }
+    GdipDisposeImage(src as *mut GpImage);
+    out
 }
 
 /// Recreate cached app icons after the size changes so they remain crisp.
@@ -1288,6 +1368,12 @@ unsafe fn reload_icons() {
         }
     });
     EXE_ICONS.with_borrow_mut(|icons| {
+        for icon in icons.values() {
+            if !icon.is_null() { DestroyIcon(*icon); }
+        }
+        icons.clear();
+    });
+    SCALED_ICONS.with_borrow_mut(|icons| {
         for icon in icons.values() {
             if !icon.is_null() { DestroyIcon(*icon); }
         }
@@ -1308,6 +1394,14 @@ unsafe fn win_icon(w: HWND, id: &str) -> HICON {
     // The window's AppUserModelID names the app the shell knows: its icon covers Store apps whose frame has none of its
     // own and web apps installed from a browser (a PWA shows its own icon, not the browser's).
     if !id.is_empty() {
+        // a Chromium web app: its AppsFolder entry carries the browser's icon, while its own shortcut names the real one
+        if is_pwa_id(&id) {
+            let key = format!("pwaicon:{id}");
+            let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(key).or_insert_with(|| pwa_icon(&id)));
+            if !ic.is_null() {
+                return ic;
+            }
+        }
         let key = format!("aumid:{id}");
         let shell = id.strip_prefix("pwa:").map_or_else(|| format!(r"shell:AppsFolder\{id}"), |app| format!(r"shell:AppsFolder\{app}"));
         let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(key).or_insert_with(|| item_icon(&shell, icon_px())));
@@ -1498,11 +1592,76 @@ unsafe fn win_aumid(h: HWND) -> String {
     if ok { wstr_of(&buf).to_lowercase() } else { String::new() }
 }
 
-/// The icon a button shows: for a running Chromium PWA its own window icon (the pin's shortcut icon is the browser's).
+/// A Chromium web app's AppUserModelID ("Vivaldi._crx_<hash>...", or "pwa:<id>" read from a relaunch command).
+fn is_pwa_id(id: &str) -> bool {
+    id.starts_with("pwa:") || id.contains("_crx_")
+}
+
+/// An AppUserModelID that names one specific app (an installed web app, an MSIX package, a Chromium web app) rather
+/// than the plain id a browser or an exe puts on all of its windows ("vivaldi", "msedge").
+fn is_app_id(id: &str) -> bool {
+    is_pwa_id(id) || id.contains('!') || id.ends_with("!app")
+}
+
+/// The icon a Start-menu shortcut points at (its IconLocation), without the index: a web app's shortcut names the
+/// browser's own .ico in "...\Web Applications\_crx_<id>\<Name>.ico", which is the app's real icon.
+unsafe fn lnk_icon_file(lnk: &[u16]) -> Option<String> {
+    let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+    sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
+    let mut b = [0u16; 520];
+    let mut idx = 0;
+    sl.GetIconLocation(&mut b, &mut idx).ok()?;
+    let s = wstr_of(&b);
+    let icon = expand_env(s.rsplit_once(',').map_or(s.as_str(), |(p, _)| p)).trim_matches('"').to_string();
+    (!icon.is_empty()).then_some(icon)
+}
+
+/// Icon of an installed web app: the shell's AppsFolder entry of a Chromium PWA carries the *browser's* icon, but the
+/// shortcut Chromium wrote names the app's own .ico. Falls back to null (the shell's icon) when nothing matches.
+unsafe fn pwa_icon(id: &str) -> HICON {
+    let id = id.strip_prefix("pwa:").unwrap_or(id);
+    let mut dirs = Vec::new();
+    for env in ["APPDATA", "ProgramData"] {
+        if let Some(p) = std::env::var_os(env) {
+            dirs.push(PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+    }
+    let mut found: Option<PathBuf> = None;
+    let mut stack = dirs;
+    let mut seen = 0;
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                continue;
+            }
+            seen += 1;
+            if seen > 600 || found.is_some() {
+                continue;
+            }
+            let l = wide(&p.to_string_lossy());
+            // the shortcut's AppUserModelID is the same string Chromium put on the window
+            if lnk_aumid(&l).eq_ignore_ascii_case(id) {
+                found = Some(p);
+            }
+        }
+    }
+    let Some(lnk) = found else { return null_mut() };
+    let Some(icon) = lnk_icon_file(&wide(&lnk.to_string_lossy())) else { return null_mut() };
+    item_icon(&icon, icon_px())
+}
+
+/// The icon a button shows: for a running Chromium PWA the pin's own icon (its shortcut names the app's .ico), or the
+/// window's when the shortcut had none.
 unsafe fn button_icon(b: &Btn) -> HICON {
     if let Some(p) = b.pin {
         let (ic, pwa) = PINS.with_borrow(|pins| pins.get(p).map(|x| (x.icon, x.args.contains("--app-id="))).unwrap_or((null_mut(), false)));
-        if pwa {
+        if pwa && ic.is_null() {
             if let Some(&w) = b.wins.first() {
                 let wi = win_meta(w).1;
                 if !wi.is_null() {
@@ -1652,6 +1811,9 @@ fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str, id: &str) 
         let name = args[at + "--processstart".len()..].trim_start_matches(['=', ' ', '"']).split(['"', ' ']).next().unwrap_or("");
         return !name.is_empty() && exe.strip_prefix(dir).is_some_and(|r| r.starts_with('\\') && r.rsplit('\\').next() == Some(name));
     }
+    if is_app_id(id) {
+        return false; // a web app's window is that app, not another window of the browser's pin
+    }
     !exe.is_empty() && unversioned(target) == unversioned(exe)
 }
 
@@ -1681,7 +1843,7 @@ fn refresh_buttons() {
             if mine.is_empty() {
                 return (0..p.len()).find(|&i| pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, &exe, &id));
             }
-            mine.iter().copied().find(|&i| !id.is_empty() && p[i].aumid == id).or_else(|| mine.iter().copied().find(|&i| id.is_empty() || p[i].aumid.is_empty()))
+            mine.iter().copied().find(|&i| !id.is_empty() && p[i].aumid == id).or_else(|| mine.iter().copied().find(|&i| id.is_empty() || (p[i].aumid.is_empty() && !is_app_id(&id))))
         });
         match pin {
             Some(i) => btns[1 + i].wins.push(w),
@@ -2732,7 +2894,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
             let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
             if !ic.is_null() {
-                DrawIconEx(dc, cx - isz / 2, mid - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                DrawIconEx(dc, cx - isz / 2, mid - isz / 2, icon_at(ic, isz), isz, isz, 0, null_mut(), DI_NORMAL);
             }
             if let Some(n) = badges::count(&b.aumid, &b.exe) {
                 let d = sc(13).min(cr.right - sc(4)).max(sc(9));
@@ -2770,7 +2932,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(y, sc(24)), pal().bg, pal().hover, sc(8));
             if !ti.icon.is_null() {
                 let size = icon_sc(16);
-                DrawIconEx(dc, cx - size / 2, y + (sc(24) - size) / 2, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
+                DrawIconEx(dc, cx - size / 2, y + (sc(24) - size) / 2, icon_at(ti.icon, size), size, size, 0, null_mut(), DI_NORMAL);
             }
         }
     });
@@ -3050,7 +3212,7 @@ unsafe fn paint(hwnd: HWND) {
             // squeezes on click, grows in when new, lifts a pixel on hover
             let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
             if !ic.is_null() {
-                DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, icon_at(ic, isz), isz, isz, 0, null_mut(), DI_NORMAL);
             }
             if let Some(n) = badges::count(&b.aumid, &b.exe) {
                 // the red circle with the number of unread notifications, kept inside the button and the bar
@@ -3097,7 +3259,7 @@ unsafe fn paint(hwnd: HWND) {
             glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(x, sc(24)), pal().bg, pal().hover, sc(8));
             if !ti.icon.is_null() {
                 let size = icon_sc(16);
-                DrawIconEx(dc, x + (sc(24) - size) / 2, mid - size / 2, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
+                DrawIconEx(dc, x + (sc(24) - size) / 2, mid - size / 2, icon_at(ti.icon, size), size, size, 0, null_mut(), DI_NORMAL);
             }
         }
     });

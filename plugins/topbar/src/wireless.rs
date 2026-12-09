@@ -5,11 +5,15 @@
 //! named by its vendor part ("kysona:373B:1085" → "Kysona").
 use super::*;
 use std::{
-    sync::Mutex,
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     Headset,
     Mouse,
@@ -28,6 +32,8 @@ pub struct Dev {
 static CACHE: Mutex<Option<(u64, Vec<Dev>)>> = Mutex::new(None);
 static HEADSET: Mutex<Option<(u64, String)>> = Mutex::new(None);
 static TYPES: Mutex<Vec<(String, Kind, String)>> = Mutex::new(Vec::new()); // id → kind and model name
+static META: Mutex<Option<(u64, HashMap<String, (Kind, String)>)>> = Mutex::new(None); // id → kind, name from BatteryHub
+static META_BUSY: AtomicBool = AtomicBool::new(false);
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -59,7 +65,8 @@ pub fn devices() -> Vec<Dev> {
 fn read(t: u64) -> Vec<Dev> {
     let Some(path) = history() else { return vec![] };
     let Ok(text) = std::fs::read_to_string(path) else { return vec![] };
-    let mut last: std::collections::HashMap<String, (u64, i32, bool)> = std::collections::HashMap::new();
+    let meta = metadata();
+    let mut last: HashMap<String, (u64, i32, bool)> = HashMap::new();
     for line in text.lines() {
         let mut f = line.split('\t');
         let (Some(ts), Some(hex), Some(pct), Some(charge)) = (f.next(), f.next(), f.next(), f.next()) else { continue };
@@ -74,7 +81,10 @@ fn read(t: u64) -> Vec<Dev> {
         .into_iter()
         .filter(|(_, (ts, _, _))| t.saturating_sub(*ts) < STALE)
         .map(|(id, (_, pct, charging))| {
-            let (kind, name) = kind_of(&id);
+            let (kind, name) = meta
+                .get(&id.to_lowercase())
+                .map(|(k, n)| (*k, n.clone()))
+                .unwrap_or_else(|| kind_of(&id));
             Dev { name, kind, pct, charging }
         })
         .collect();
@@ -156,6 +166,7 @@ fn pnp_info(vid: &str, pid: &str) -> Option<(String, String)> {
             return None;
         }
         let mut i = 0u32;
+        let mut best: Option<(u8, String, String)> = None;
         let mut info: SP_DEVINFO_DATA = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
         while SetupDiEnumDeviceInfo(set, i, &mut info) != 0 {
@@ -163,15 +174,25 @@ fn pnp_info(vid: &str, pid: &str) -> Option<(String, String)> {
                 if hw.iter().any(|h| h.to_lowercase().contains(&needle)) {
                     let class = prop_str(set, &info, SPDRP_CLASS).unwrap_or_default();
                     let friendly = prop_str(set, &info, SPDRP_FRIENDLYNAME).unwrap_or_default();
-                    SetupDiDestroyDeviceInfoList(set);
-                    return Some((class, friendly));
+                    let prio = match class.to_lowercase().as_str() {
+                        "mouse" => 4,
+                        "keyboard" => 3,
+                        "media" | "audioendpoint" => 2,
+                        _ => 1,
+                    };
+                    if best.as_ref().is_none_or(|b| prio > b.0) {
+                        best = Some((prio, class, friendly));
+                    }
+                    if prio == 4 {
+                        break; // a mouse node is the most specific one there is
+                    }
                 }
             }
             i += 1;
         }
         SetupDiDestroyDeviceInfoList(set);
+        best.map(|(_, class, friendly)| (class, friendly))
     }
-    None
 }
 
 unsafe fn prop_bytes(set: isize, info: &windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA, prop: u32) -> Option<Vec<u8>> {
@@ -210,7 +231,130 @@ fn prop_str(set: isize, info: &windows_sys::Win32::Devices::DeviceAndDriverInsta
     Some(String::from_utf16_lossy(&w))
 }
 
-/// The model name headsetcontrol reports for `hsc:<vid>:<pid>`, cached for ten minutes; None when it cannot tell.
+/// BatteryHub's own device list: `%LOCALAPPDATA%\WirelessBattery\status.json` when the running app writes it, else the
+/// `--json` output (the installed 1.1.0 has that). It carries the exact kind and the model name. Read in the background:
+/// the CLI polls the hardware, which must never block the bar's paint.
+fn metadata() -> HashMap<String, (Kind, String)> {
+    if cfg!(test) {
+        return HashMap::new();
+    }
+    let t = now();
+    {
+        let m = META.lock().unwrap();
+        if let Some((_, list)) = m.as_ref().filter(|(at, _)| t.saturating_sub(*at) < 600) {
+            return list.clone();
+        }
+    }
+    if !META_BUSY.swap(true, Ordering::Relaxed) {
+        std::thread::spawn(|| {
+            let list = load_meta();
+            *META.lock().unwrap() = Some((now(), list));
+            META_BUSY.store(false, Ordering::Relaxed);
+        });
+    }
+    META.lock().unwrap().as_ref().map(|(_, l)| l.clone()).unwrap_or_default()
+}
+
+fn snapshot() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join(r"WirelessBattery\status.json"))
+}
+
+fn load_meta() -> HashMap<String, (Kind, String)> {
+    if let Some(path) = snapshot().filter(|p| p.is_file()) {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let m = parse_meta(&text);
+            if !m.is_empty() {
+                return m;
+            }
+        }
+    }
+    let exe = std::env::var_os("ProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"Wireless Battery\BatteryHub.exe"));
+    let Some(exe) = exe.filter(|p| p.is_file()) else { return HashMap::new() };
+    match std::process::Command::new(exe).arg("--json").output() {
+        Ok(out) => parse_meta(&String::from_utf8_lossy(&out.stdout)),
+        Err(_) => HashMap::new(),
+    }
+}
+
+fn parse_meta(text: &str) -> HashMap<String, (Kind, String)> {
+    let mut m = HashMap::new();
+    for obj in json_objects(text) {
+        let (Some(key), Some(name)) = (json_field(obj, "key"), json_field(obj, "name")) else { continue };
+        let kind = match json_field(obj, "kind").unwrap_or_default().to_lowercase().as_str() {
+            "mouse" => Kind::Mouse,
+            "headset" => Kind::Headset,
+            "keyboard" => Kind::Keyboard,
+            _ => Kind::Other,
+        };
+        m.insert(key.to_lowercase(), (kind, name));
+    }
+    m
+}
+
+/// Every `{...}` of a JSON document, strings respected (device objects are flat).
+fn json_objects(s: &str) -> Vec<&str> {
+    let (bytes, mut out) = (s.as_bytes(), Vec::new());
+    let (mut depth, mut start, mut in_str, mut esc) = (0i32, 0usize, false, false);
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => {
+                if depth == 0 {
+                    start = i;
+                }
+                depth += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 && i >= start {
+                    out.push(&s[start..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A string field of one flat JSON object, with the usual escapes.
+fn json_field(obj: &str, name: &str) -> Option<String> {
+    let pat = format!("\"{name}\"");
+    let at = obj.find(&pat)? + pat.len();
+    let colon = obj[at..].find(':')? + at;
+    let q = obj[colon..].find('"')? + colon;
+    let mut out = String::new();
+    let mut esc = false;
+    for c in obj[q + 1..].chars() {
+        if esc {
+            out.push(match c {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                other => other,
+            });
+            esc = false;
+        } else if c == '\\' {
+            esc = true;
+        } else if c == '"' {
+            return Some(out);
+        } else {
+            out.push(c);
+        }
+    }
+    None
+}
 fn headset_name(id: &str) -> Option<String> {
     let t = now();
     {
@@ -244,7 +388,27 @@ fn headset_name(id: &str) -> Option<String> {
     name
 }
 
-/// One line for the bar's tooltip: "Kysona 70% · MCHOSE V9 PRO 100%".
+/// A simple test: the parser must read the CLI's array and the snapshot's wrapped document.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_device_objects() {
+        let cli = r#"[{"key":"kysona:373B:1085","name":"Wireless mouse -1k dongle","kind":"mouse","percent":70}]"#;
+        let m = parse_meta(cli);
+        let (kind, name) = m.get("kysona:373b:1085").unwrap();
+        assert_eq!(*kind, Kind::Mouse);
+        assert_eq!(name, "Wireless mouse -1k dongle");
+
+        let snapshot = "{\n \"devices\": [{\"key\":\"hsc:291D:385D\", \"name\":\"MCHOSE \\\"V9\\\"\", \"kind\":\"headset\"}]\n}";
+        let m = parse_meta(snapshot);
+        let (kind, name) = m.get("hsc:291d:385d").unwrap();
+        assert_eq!(*kind, Kind::Headset);
+        assert_eq!(name, "MCHOSE \"V9\"");
+    }
+}
+
 pub fn tooltip() -> String {
     devices().iter().map(|d| format!("{} {}%", d.name, d.pct)).collect::<Vec<_>>().join(" · ")
 }

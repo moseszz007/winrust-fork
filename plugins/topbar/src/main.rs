@@ -1264,12 +1264,21 @@ unsafe fn reload_icons() {
 /// Icon of a running window for its bar button: its exe's icon at the exact size (cached), else what the window reports.
 /// Apps run by a generic host (Store apps in ApplicationFrameHost, Java games in javaw, scripts in python...) would all
 /// get the host's icon: those keep the window's own icon.
-unsafe fn win_icon(w: HWND) -> HICON {
+unsafe fn win_icon(w: HWND, id: &str) -> HICON {
     let exe = exe_of(w);
     let own = |w| {
         let i = icon_of(w);
         if i.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { i } // never a blank button (#91)
     };
+    // The window's AppUserModelID names the app the shell knows: its icon covers Store apps whose frame has none of its
+    // own and web apps installed from a browser (a PWA shows its own icon, not the browser's).
+    if !id.is_empty() {
+        let key = format!("aumid:{id}");
+        let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(key).or_insert_with(|| item_icon(&format!(r"shell:AppsFolder\{id}"), icon_px())));
+        if !ic.is_null() {
+            return ic;
+        }
+    }
     if exe.is_empty() || is_host(&exe) {
         // a Store app lives in ApplicationFrameHost: the shell draws the icon of the app id of the frame's CoreWindow
         if exe.ends_with("applicationframehost.exe") {
@@ -1685,7 +1694,8 @@ thread_local! {
 }
 const META_TTL: u64 = 4000;
 
-/// Unread count some apps put in the window title ("(3) Telegram", "Telegram (3)"); None if there is none.
+/// Unread count some apps put at the start of the window title ("(3) WhatsApp"); None if there is none. Only the leading
+/// form is used: a number in brackets at the end is often just part of a page or document title (browsers, editors).
 unsafe fn title_count(w: HWND) -> Option<u32> {
     let len = GetWindowTextLengthW(w);
     if len <= 0 {
@@ -1697,26 +1707,13 @@ unsafe fn title_count(w: HWND) -> Option<u32> {
         return None;
     }
     let s = String::from_utf16_lossy(&buf[..n as usize]);
-    let s = s.trim();
-    let num = |t: &str| -> Option<u32> {
-        let d: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
-        d.parse::<u32>().ok().filter(|v| (1..=999).contains(v))
-    };
-    if let Some(rest) = s.strip_prefix('(') {
-        if let Some((inside, _)) = rest.split_once(')') {
-            if let Some(v) = num(inside) {
-                return Some(v);
-            }
-        }
+    let rest = s.trim_start().strip_prefix('(')?;
+    let (inside, tail) = rest.split_once(')')?;
+    if !tail.is_empty() && !tail.starts_with(' ') {
+        return None;
     }
-    if s.ends_with(')') {
-        if let Some(pos) = s.rfind('(') {
-            if let Some(v) = num(&s[pos + 1..s.len() - 1]) {
-                return Some(v);
-            }
-        }
-    }
-    None
+    let d: String = inside.chars().take_while(|c| c.is_ascii_digit()).collect();
+    d.parse::<u32>().ok().filter(|v| (1..=999).contains(v))
 }
 
 unsafe fn win_meta(w: HWND) -> (String, HICON) {
@@ -1726,7 +1723,8 @@ unsafe fn win_meta(w: HWND) -> (String, HICON) {
     if let Some(v) = META.with_borrow(|m| m.get(&(w as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < META_TTL).map(|e| (e.2.clone(), e.3))) {
         return v;
     }
-    let v = (win_aumid(w), win_icon(w));
+    let id = win_aumid(w);
+    let v = (id.clone(), win_icon(w, &id));
     META.with_borrow_mut(|m| {
         if m.len() > 512 {
             m.clear(); // closed windows never leave on their own

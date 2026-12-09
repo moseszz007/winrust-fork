@@ -228,7 +228,7 @@ pub fn load_apps() {
     // a row for every Start menu folder with several apps in it (#273): "group:<folder>" opens and closes it
     let mut count = std::collections::BTreeMap::<String, u32>::new();
     v.iter().filter_map(|a| group_of(&wstr(&a.1)).map(str::to_string)).for_each(|g| *count.entry(g).or_default() += 1);
-    v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); (g, id) }));
+    v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); (folder_label(&g).to_string(), id) }));
     v.sort_by_key(|a| a.0.to_lowercase());
     *APPS.lock().unwrap() = v;
 }
@@ -239,6 +239,29 @@ static OPEN_GROUP: Mutex<String> = Mutex::new(String::new());
 /// The Start menu folder a shortcut sits in (the first one below "Programs").
 fn group_of(path: &str) -> Option<&str> {
     path.split_once(r"\Start Menu\Programs\")?.1.split_once('\\').map(|p| p.0)
+}
+
+/// Windows keeps some Start menu folders in English on disk and localizes them in Explorer: show the Russian name in the
+/// list. The folder itself (the key a group opens by) stays as it is on disk.
+fn folder_label(name: &str) -> &str {
+    if !matches!(i18n::lang(), i18n::Lang::Ru) {
+        return name;
+    }
+    match name.to_lowercase().as_str() {
+        "accessibility" => "Специальные возможности",
+        "accessories" => "Стандартные",
+        "administrative tools" => "Администрирование",
+        "games" => "Игры",
+        "maintenance" => "Обслуживание",
+        "startup" => "Автозагрузка",
+        "system tools" => "Системные инструменты",
+        "windows accessories" => "Стандартные Windows",
+        "windows administrative tools" => "Администрирование Windows",
+        "windows system" => "Системные",
+        "windows ease of access" => "Специальные возможности Windows",
+        "windows powershell" => "Windows PowerShell",
+        _ => name,
+    }
 }
 
 /// The list with nothing typed: `first` (the pinned apps), then loose apps and folders A to Z; the open folder's apps under it.

@@ -742,7 +742,7 @@ fn size(k: Kind) -> (i32, i32) {
         Kind::Audio => (360, 56 + 46 * crate::audio::devices().len() as i32),
         Kind::Batteries => {
             let n = crate::wireless::devices().len() as i32;
-            (320, if n == 0 { 110 } else { 84 + 56 * n })
+            (340, if n == 0 { 110 } else { 84 + 56 * n })
         }
     }
 }
@@ -1813,9 +1813,17 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let top = 50 + 56 * i as i32;
                 let row = r(12, top, w - 12, top + 48);
                 surface(dc, row, card, sc(14));
+                let glyph = match d.kind {
+                    crate::wireless::Kind::Headset => "\u{E7F6}",
+                    crate::wireless::Kind::Mouse => "\u{E962}",
+                    crate::wireless::Kind::Keyboard => "\u{E765}",
+                    crate::wireless::Kind::Other => "\u{E83F}",
+                };
+                SelectObject(dc, f_glyph);
+                text(dc, glyph, r(24, top + 12, 46, top + 34), pal().text, DT_CENTER);
                 SelectObject(dc, f_small);
-                text(dc, &d.name, r(24, top + 5, w - 96, top + 24), pal().text, DT_LEFT | DT_END_ELLIPSIS);
-                let bar = r(24, top + 30, w - 88, top + 38);
+                text(dc, &d.name, r(52, top + 5, w - 96, top + 24), pal().text, DT_LEFT | DT_END_ELLIPSIS);
+                let bar = r(52, top + 30, w - 88, top + 38);
                 fill(dc, bar, mix(card, pal().text, 0.12), sc(4));
                 let col = if d.charging { GOOD } else if d.pct <= 15 { BAD } else if d.pct <= 40 { rgb(255, 185, 0) } else { pal().accent };
                 let fw = ((bar.right - bar.left) * d.pct / 100).max(sc(1));

@@ -353,12 +353,12 @@ fn wl_w() -> i32 {
     unsafe {
         let [_, f_small, _, _] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
-        let mut w = sc(4);
+        let mut w = sc(10);
         for d in &devs {
-            w += wireless::chip_w(dc, &format!("{}%", d.pct), f_small) + sc(6);
+            w += wireless::chip_w(dc, &format!("{}%", d.pct), f_small) + sc(12);
         }
         DeleteDC(dc);
-        w
+        w + sc(2)
     }
 }
 /// Width and height of `s` in the font `f` of `dc`.
@@ -3011,21 +3011,22 @@ unsafe fn paint(hwnd: HWND) {
     if wl > 0 {
         let wr = RECT { left: tb.left, top, right: tb.left + wl, bottom: bot };
         glow(dc, WL_I, hot == WL_I, wr, pal().bg, pal().hover, sc(8));
-        let mut x = tb.left + sc(6);
+        let mut x = tb.left + sc(10);
         for d in wireless::devices() {
             let pct = format!("{}%", d.pct);
             let col = if d.charging { GOOD } else if d.pct <= 15 { BAD } else if d.pct <= 40 { rgb(255, 185, 0) } else { pal().text };
-            let (bw, bh) = (icon_sc(10), icon_sc(7));
-            let by = mid - bh / 2;
-            fill(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, col, sc(3));
-            fill(dc, RECT { left: x + sc(1), top: by + sc(1), right: x + bw - sc(1), bottom: by + bh - sc(1) }, mix(pal().bg, pal().hover, 0.6), sc(2));
-            let fw = ((bw - sc(3)) * d.pct / 100).max(sc(1));
-            fill(dc, RECT { left: x + sc(2), top: by + sc(2), right: x + sc(2) + fw, bottom: by + bh - sc(2) }, col, sc(1));
-            fill(dc, RECT { left: x + bw, top: by + sc(2), right: x + bw + sc(1), bottom: by + bh - sc(2) }, col, sc(1)); // terminal nub
+            let glyph = match d.kind {
+                wireless::Kind::Headset => "\u{E7F6}",
+                wireless::Kind::Mouse => "\u{E962}",
+                wireless::Kind::Keyboard => "\u{E765}",
+                wireless::Kind::Other => "\u{E83F}",
+            };
+            SelectObject(dc, f_glyph);
+            text(dc, glyph, RECT { left: x, top, right: x + icon_sc(14), bottom: bot }, col, DT_CENTER);
             SelectObject(dc, f_small);
             let tw = text_size(dc, f_small, &pct).0;
-            text(dc, &pct, RECT { left: x + bw + sc(4), top, right: x + bw + sc(4) + tw, bottom: bot }, pal().text, DT_LEFT);
-            x += sc(6) + bw + sc(4) + tw + sc(8) + sc(6);
+            text(dc, &pct, RECT { left: x + icon_sc(14) + sc(4), top, right: x + icon_sc(14) + sc(4) + tw, bottom: bot }, col, DT_LEFT);
+            x += icon_sc(14) + sc(4) + tw + sc(12);
         }
     }
     let x0 = tb.left + wl;

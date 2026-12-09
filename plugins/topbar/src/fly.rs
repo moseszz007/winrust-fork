@@ -15,6 +15,7 @@ pub enum Kind {
     Start,
     Menu, // right-click menu of the bar
     Audio, // output devices, opened from Quick Settings
+    Batteries, // BatteryHub's wireless device levels
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -739,6 +740,10 @@ fn size(k: Kind) -> (i32, i32) {
         Kind::Start => (560, 640),
         Kind::Menu => (MW, menu_rows().1),
         Kind::Audio => (360, 56 + 46 * crate::audio::devices().len() as i32),
+        Kind::Batteries => {
+            let n = crate::wireless::devices().len() as i32;
+            (320, if n == 0 { 110 } else { 84 + 56 * n })
+        }
     }
 }
 
@@ -966,6 +971,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             let n = crate::audio::devices().len() as i32;
             (0..n).map(|i| (r(12, 56 + 46 * i, w - 12, 56 + 46 * i + 40), Act::AudioPick(i as usize))).collect()
         }
+        Kind::Batteries => vec![],
         Kind::Cal => {
             let mut v = vec![(r(w - 84, 10, w - 52, 42), Act::CalPrev), (r(w - 48, 10, w - 16, 42), Act::CalNext), (r(16, 10, w - 100, 42), Act::CalToday)];
             if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
@@ -1278,6 +1284,7 @@ pub fn toggle(k: Kind) {
             }
             Kind::Cal => crate::notif::refresh(),
             Kind::Audio => crate::audio::refresh(),
+            Kind::Batteries => crate::wireless::forget(),
             Kind::Start => {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 std::thread::spawn(load_apps); // apps installed since the last open show up (the panel repaints every second)
@@ -1793,6 +1800,38 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     text(dc, "\u{E73E}", r(w - 50, top, w - 24, top + 40), pal().accent, DT_CENTER);
                 }
             }
+        }
+        Kind::Batteries => {
+            SelectObject(dc, f_head);
+            text(dc, t!("Батареи устройств", "Device batteries", ja: "デバイスのバッテリー", pt: "Baterias dos dispositivos", zh: "设备电池"), r(20, 12, w - 20, 42), pal().text, DT_LEFT);
+            let devs = crate::wireless::devices();
+            if devs.is_empty() {
+                SelectObject(dc, f_small);
+                text(dc, t!("BatteryHub пока не нашёл устройств", "BatteryHub has no devices yet", ja: "BatteryHub はまだデバイスを見つけていません", pt: "O BatteryHub ainda não encontrou dispositivos", zh: "BatteryHub 尚未找到设备"), r(20, 56, w - 20, 84), pal().dim, DT_LEFT);
+            }
+            for (i, d) in devs.iter().enumerate() {
+                let top = 50 + 56 * i as i32;
+                let row = r(12, top, w - 12, top + 48);
+                surface(dc, row, card, sc(14));
+                SelectObject(dc, f_small);
+                text(dc, &d.name, r(24, top + 5, w - 96, top + 24), pal().text, DT_LEFT | DT_END_ELLIPSIS);
+                let bar = r(24, top + 30, w - 88, top + 38);
+                fill(dc, bar, mix(card, pal().text, 0.12), sc(4));
+                let col = if d.charging { GOOD } else if d.pct <= 15 { BAD } else if d.pct <= 40 { rgb(255, 185, 0) } else { pal().accent };
+                let fw = ((bar.right - bar.left) * d.pct / 100).max(sc(1));
+                fill(dc, RECT { right: bar.left + fw, ..bar }, col, sc(4));
+                SelectObject(dc, f_semi);
+                let p = format!("{}%", d.pct);
+                text(dc, &p, r(w - 84, top + 6, w - 38, top + 26), pal().text, DT_RIGHT);
+                if d.charging {
+                    SelectObject(dc, f_glyph);
+                    text(dc, "\u{E83E}", r(w - 36, top + 6, w - 14, top + 26), GOOD, DT_CENTER);
+                }
+            }
+            let age = crate::wireless::age_secs();
+            SelectObject(dc, f_small);
+            let msg = if age < 60 { t!("Обновлено только что", "Updated just now", ja: "たった今更新", pt: "Atualizado agora", zh: "刚刚更新").to_string() } else { tf!("Обновлено {} мин назад", "Updated {} min ago", ja: "{} 分前に更新", pt: "Atualizado há {} min", zh: "{} 分钟前更新", age / 60) };
+            text(dc, &msg, r(20, h - 24, w - 20, h - 4), pal().dim, DT_LEFT);
         }
         Kind::Cal => {
             let (y, m) = CAL.get();

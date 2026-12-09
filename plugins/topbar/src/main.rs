@@ -34,6 +34,7 @@ mod second; // a bar on every other monitor
 mod notif; // notifications under the calendar
 mod badges; // circles with the unread count on app buttons
 mod audio; // playback devices for the Quick Settings panel
+mod wireless; // battery chips of BatteryHub's devices
 mod thumbs;
 mod wmi;
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
@@ -135,6 +136,7 @@ const TASKVIEW: i32 = -14; // Task View button (virtual desktops), right of sear
 const CLOCK: i32 = -4;
 const LANG: i32 = -6;
 const WIFI_I: i32 = -7;
+const WL_I: i32 = -20; // the wireless devices' battery chips
 const VOL_I: i32 = -8;
 const BAT_I: i32 = -9;
 const TAPP: i32 = -1000;
@@ -339,7 +341,25 @@ fn bar_h() -> i32 {
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 fn sys_w() -> i32 {
-    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
+    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 }) + wl_w()
+}
+
+/// The battery chips of BatteryHub's devices: one per device, "" when there are none.
+fn wl_w() -> i32 {
+    let devs = wireless::devices();
+    if devs.is_empty() {
+        return 0;
+    }
+    unsafe {
+        let [_, f_small, _, _] = bar_fonts();
+        let dc = CreateCompatibleDC(null_mut());
+        let mut w = sc(4);
+        for d in &devs {
+            w += wireless::chip_w(dc, &format!("{}%", d.pct), f_small) + sc(6);
+        }
+        DeleteDC(dc);
+        w
+    }
 }
 /// Width and height of `s` in the font `f` of `dc`.
 unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
@@ -568,6 +588,7 @@ unsafe fn tip_text(h: i32) -> String {
             String::from_utf16_lossy(&b[..n])
         }
         LANG => tf!("Язык ввода: {}", "Input language: {}", ja: "入力言語: {}", pt: "Idioma de entrada: {}", zh: "输入语言：{}", layout_names(layouts().1).0),
+        WL_I => wireless::tooltip(),
         WIFI_I => match net() {
             Link::Wifi(q) => tf!("Wi‑Fi · сигнал {q}%", "Wi‑Fi · signal {q}%", ja: "Wi‑Fi · 信号 {q}%", pt: "Wi‑Fi · sinal {q}%", zh: "Wi‑Fi · 信号 {q}%"),
             Link::NoInternet(_) => t!("Wi‑Fi подключён, но интернета нет", "Wi‑Fi connected, no internet", ja: "Wi‑Fi 接続済み、インターネットなし", pt: "Wi‑Fi conectado, sem internet", zh: "Wi‑Fi 已连接，无 Internet").into(),
@@ -2096,7 +2117,12 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         return power_keys().get(((x - l.power.0) / sc(32)) as usize).copied().unwrap_or(NONE);
     }
     if x >= l.sys.0 {
-        let d = x - l.sys.0;
+        let wl = wl_w();
+        let d0 = x - l.sys.0;
+        if wl > 0 && d0 < wl {
+            return WL_I;
+        }
+        let d = d0 - wl;
         let (lw, ww) = (sc(SYS_LANG), sc(SYS_WIFI));
         return if d < lw { LANG } else if d < lw + ww { WIFI_I } else if d < lw + ww + sc(SYS_VOL) { VOL_I } else if BAT.get().0 >= 0 { BAT_I } else { NONE };
     }
@@ -2981,14 +3007,36 @@ unsafe fn paint(hwnd: HWND) {
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
-    glow(dc, LANG, hot == LANG, cell(tb.left, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
-    let grp = RECT { left: tb.left + sc(SYS_LANG + 2), top, right: tb.right, bottom: bot };
+    let wl = wl_w();
+    if wl > 0 {
+        let wr = RECT { left: tb.left, top, right: tb.left + wl, bottom: bot };
+        glow(dc, WL_I, hot == WL_I, wr, pal().bg, pal().hover, sc(8));
+        let mut x = tb.left + sc(6);
+        for d in wireless::devices() {
+            let pct = format!("{}%", d.pct);
+            let col = if d.charging { GOOD } else if d.pct <= 15 { BAD } else if d.pct <= 40 { rgb(255, 185, 0) } else { pal().text };
+            let (bw, bh) = (icon_sc(10), icon_sc(7));
+            let by = mid - bh / 2;
+            fill(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, col, sc(3));
+            fill(dc, RECT { left: x + sc(1), top: by + sc(1), right: x + bw - sc(1), bottom: by + bh - sc(1) }, mix(pal().bg, pal().hover, 0.6), sc(2));
+            let fw = ((bw - sc(3)) * d.pct / 100).max(sc(1));
+            fill(dc, RECT { left: x + sc(2), top: by + sc(2), right: x + sc(2) + fw, bottom: by + bh - sc(2) }, col, sc(1));
+            fill(dc, RECT { left: x + bw, top: by + sc(2), right: x + bw + sc(1), bottom: by + bh - sc(2) }, col, sc(1)); // terminal nub
+            SelectObject(dc, f_small);
+            let tw = text_size(dc, f_small, &pct).0;
+            text(dc, &pct, RECT { left: x + bw + sc(4), top, right: x + bw + sc(4) + tw, bottom: bot }, pal().text, DT_LEFT);
+            x += sc(6) + bw + sc(4) + tw + sc(8) + sc(6);
+        }
+    }
+    let x0 = tb.left + wl;
+    glow(dc, LANG, hot == LANG, cell(x0, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
+    let grp = RECT { left: x0 + sc(SYS_LANG + 2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
-    let x = tb.left + sc(SYS_LANG);
-    text(dc, &lang_name(), cell(tb.left, sc(SYS_LANG)), pal().text, DT_CENTER);
+    let x = x0 + sc(SYS_LANG);
+    text(dc, &lang_name(), cell(x0, sc(SYS_LANG)), pal().text, DT_CENTER);
     net_icon(dc, x + sc(SYS_WIFI) / 2, mid, icon_sc(17), f_glyph);
     SelectObject(dc, f_glyph);
     let (vol, muted) = VOL.get();
@@ -3775,6 +3823,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
         WIFI_I => fly::toggle_click(if left { fly::Kind::Quick } else { fly::Kind::Wifi }), // right click: the network list
+        WL_I => fly::toggle_click(fly::Kind::Batteries),
         VOL_I | BAT_I => fly::toggle_click(fly::Kind::Quick),
         CLOCK if left => fly::toggle_click(fly::Kind::Cal),
         CLOCK => {

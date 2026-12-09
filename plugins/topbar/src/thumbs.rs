@@ -62,9 +62,22 @@ thread_local! {
 }
 
 unsafe fn load_card_icon(w: HWND) -> HICON {
+    let px = sc(48);
+    // the app the window belongs to: a UWP frame carries its id on the CoreWindow's process, a Chromium web app on the window
+    let core = frame_core(w);
+    let mut id = if core.is_null() { String::new() } else { core_aumid(core).to_lowercase() };
+    if id.is_empty() {
+        id = win_aumid(w);
+    }
+    if !id.is_empty() {
+        let ic = if is_pwa_id(&id) { pwa_icon(&id, px) } else { item_icon(&format!(r"shell:AppsFolder\{id}"), px) };
+        if !ic.is_null() {
+            return ic;
+        }
+    }
     let exe = exe_of(w);
     // Generic hosts represent many unrelated applications; preserve the window's icon.
-    let shell_icon = if exe.is_empty() || is_host(&exe) { null_mut() } else { item_icon(&exe, sc(48)) };
+    let shell_icon = if exe.is_empty() || is_host(&exe) { null_mut() } else { item_icon(&exe, px) };
     if !shell_icon.is_null() { return shell_icon; }
     let window_icon = icon_of(w);
     if window_icon.is_null() { null_mut() } else { CopyIcon(window_icon) }
@@ -132,7 +145,7 @@ pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[isi
         let ic = CARD_ICONS.with_borrow(|all| all.get(&(host as usize)).and_then(|icons| icons.get(k)).copied().unwrap_or(null_mut()));
         let ic = if ic.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { ic };
         let t = sc(TITLE);
-        DrawIconEx(mem, c.left + sc(8), c.top + (t - sc(16)) / 2, ic, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
+        DrawIconEx(mem, c.left + sc(8), c.top + (t - sc(16)) / 2, icon_at(ic, sc(16)), sc(16), sc(16), 0, null_mut(), DI_NORMAL);
         let mut b = [0u16; 256];
         let n = GetWindowTextW(w, b.as_mut_ptr(), 256).max(0) as usize;
         let x = close_rect(c);
@@ -143,7 +156,7 @@ pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[isi
         if ids.get(k).is_none_or(|&id| id == 0) {
             let a = preview_area(c);
             let s = sc(48).min(a.right - a.left).min(a.bottom - a.top).max(sc(16));
-            DrawIconEx(mem, (a.left + a.right - s) / 2, (a.top + a.bottom - s) / 2, ic, s, s, 0, null_mut(), DI_NORMAL);
+            DrawIconEx(mem, (a.left + a.right - s) / 2, (a.top + a.bottom - s) / 2, icon_at(ic, s), s, s, 0, null_mut(), DI_NORMAL);
         }
     }
     SelectObject(mem, of);
@@ -162,6 +175,7 @@ thread_local! {
     static PV: RefCell<(Vec<HWND>, Vec<RECT>, Vec<isize>, Option<usize>)> = const { RefCell::new((Vec::new(), Vec::new(), Vec::new(), None)) };
     static PV_BTN: Cell<i32> = const { Cell::new(NONE) };
     static PV_AWAY: Cell<u64> = const { Cell::new(0) };
+    static PV_T0: Cell<u64> = const { Cell::new(0) }; // when the popup started fading in
 }
 
 /// Shows the windows of app button `btn` as live previews above it. False when it has no windows (the caller shows the tip).
@@ -184,6 +198,7 @@ unsafe fn layout(pv: HWND, wins: Vec<HWND>, cx: i32) {
     let (mut rects, tw, th) = grid(wins.len(), scw - sc(16) - 2 * pad, sch / 2, sc(CARD_W), sc(CARD_H), sc(GAP));
     rects.iter_mut().for_each(|r| *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad });
     let (w, h) = (tw + 2 * pad, th + 2 * pad);
+    let was = IsWindowVisible(pv) != 0;
     let old = PV.take();
     let mut ids = old.2;
     unregister(pv, &mut ids);
@@ -194,6 +209,14 @@ unsafe fn layout(pv: HWND, wins: Vec<HWND>, cx: i32) {
     } else {
         let x = (cx - w / 2).min(scw - w - sc(4)).max(sc(4));
         SetWindowPos(pv, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    // a light fade-in the first time it appears (thumbnails pop in when DWM places them); a relayout keeps it solid
+    if was {
+        SetLayeredWindowAttributes(pv, 0, 255, LWA_ALPHA);
+    } else {
+        SetLayeredWindowAttributes(pv, 0, 0, LWA_ALPHA);
+        PV_T0.set(now_ms());
+        SetTimer(pv, 2, 15, None);
     }
     let ids = register(pv, &wins, &rects);
     PV.set((wins, rects, ids, None));
@@ -216,6 +239,14 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
     match msg {
         WM_PAINT => PV.with_borrow(|(w, r, ids, sel)| paint(hwnd, w, r, ids, *sel)),
+        WM_TIMER if wp == 2 => {
+            let t = (now_ms().saturating_sub(PV_T0.get()) as f32 / 120.0).min(1.0);
+            SetLayeredWindowAttributes(hwnd, 0, (t * t * (3.0 - 2.0 * t) * 255.0) as u8, LWA_ALPHA);
+            if t >= 1.0 {
+                KillTimer(hwnd, 2);
+            }
+            return 0;
+        }
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
         WM_MOUSEMOVE => {
             let k = PV.with_borrow(|p| card_at(&p.1, x, y));

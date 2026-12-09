@@ -675,6 +675,7 @@ const SW_CLIP_TIMER: usize = 9;
 thread_local! {
     static SW_MON: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) }; // the monitor it is shown on
     static SW_CARDS: RefCell<(Vec<RECT>, Vec<isize>)> = const { RefCell::new((Vec::new(), Vec::new())) }; // card rects, DWM previews
+    static SW_T0: Cell<u64> = const { Cell::new(0) }; // when the switcher started fading in
     // where the pointer was when the switcher opened: a window appearing under a still pointer gets a WM_MOUSEMOVE,
     // which must not pick the card under it (#183, #116); None once the pointer really moved
     static SW_PT: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
@@ -756,9 +757,18 @@ unsafe fn sw_layout(sw: HWND) {
     let (mut rects, tw, th) = thumbs::grid(wins.len(), scr * 9 / 10 - 2 * pad, sch * 8 / 10 - 2 * pad, sc(thumbs::CARD_W * k / 2), sc(thumbs::CARD_H * k / 2), sc(thumbs::GAP));
     rects.iter_mut().for_each(|r| *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad });
     let (w, h) = (tw + 2 * pad, th + 2 * pad);
+    let was = IsWindowVisible(sw) != 0;
     SW_CARDS.with_borrow_mut(|(_, ids)| thumbs::unregister(sw, ids));
     SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(18), rr(18)), 1);
     SetWindowPos(sw, HWND_TOPMOST, mon.left + (scr - w) / 2, mon.top + (sch - h) / 2, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // a light fade-in the first time it appears; switching cards afterwards must not restart it
+    if was {
+        SetLayeredWindowAttributes(sw, 0, 255, LWA_ALPHA);
+    } else {
+        SetLayeredWindowAttributes(sw, 0, 0, LWA_ALPHA);
+        SW_T0.set(now_ms());
+        SetTimer(sw, 2, 15, None);
+    }
     let ids = thumbs::register(sw, &wins, &rects);
     SW_CARDS.set((rects, ids));
 }
@@ -820,6 +830,14 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
     let at = || SW_CARDS.with_borrow(|(r, _)| thumbs::card_at(r, x, y));
     match msg {
+        WM_TIMER if wp == 2 => {
+            let t = (now_ms().saturating_sub(SW_T0.get()) as f32 / 120.0).min(1.0);
+            SetLayeredWindowAttributes(hwnd, 0, (t * t * (3.0 - 2.0 * t) * 255.0) as u8, LWA_ALPHA);
+            if t >= 1.0 {
+                KillTimer(hwnd, 2);
+            }
+            return 0;
+        }
         WM_PAINT => SW.with_borrow(|(v, sel)| SW_CARDS.with_borrow(|(r, ids)| thumbs::paint(hwnd, v, r, ids, Some(*sel)))),
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
         // the pointer picks a card, a click switches to it, a middle click or × closes it, the wheel steps through
@@ -1152,9 +1170,13 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as *mut _, 4);
     let mut cls = [0u16; 32];
     let n = GetClassNameW(h, cls.as_mut_ptr(), 32) as usize;
-    let ours = String::from_utf16_lossy(&cls[..n]) == "topbar";
+    let class = String::from_utf16_lossy(&cls[..n]);
+    let ours = class == "topbar";
+    // a minimized UWP app gets suspended and its frame cloaked: Windows keeps its taskbar button, so keep ours too, or
+    // hovering it shows nothing at all until the app is brought back
+    let uwp_min = cloaked != 0 && IsIconic(h) != 0 && class == "ApplicationFrameWindow";
     let skipped = SKIP.with_borrow(|s| s.contains(&h));
-    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && GetWindowTextLengthW(h) > 0 && (ex & WS_EX_TOOLWINDOW == 0 || ex & WS_EX_APPWINDOW != 0) && !skipped {
+    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && (cloaked == 0 || uwp_min) && !ours && GetWindowTextLengthW(h) > 0 && (ex & WS_EX_TOOLWINDOW == 0 || ex & WS_EX_APPWINDOW != 0) && !skipped {
         (*(lp as *mut Vec<HWND>)).push(h);
     }
     1
@@ -1213,6 +1235,14 @@ unsafe fn lnk_target(lnk: &[u16]) -> String {
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
+    // a pin of a Store app made by us points at the app's shell address: its icon is the app's
+    let args = lnk_args(lnk);
+    if let Some(app) = args.to_lowercase().strip_prefix(r"shell:appsfolder\") {
+        let ic = item_icon(&format!(r"shell:AppsFolder\{app}"), icon_px());
+        if !ic.is_null() {
+            return ic;
+        }
+    }
     // a pin of a Store app carries its app id in the shortcut: the shell draws that icon even when the target is a
     // shell:AppsFolder path or an exe without an icon of its own
     let id = lnk_aumid(lnk);
@@ -1397,7 +1427,7 @@ unsafe fn win_icon(w: HWND, id: &str) -> HICON {
         // a Chromium web app: its AppsFolder entry carries the browser's icon, while its own shortcut names the real one
         if is_pwa_id(&id) {
             let key = format!("pwaicon:{id}");
-            let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(key).or_insert_with(|| pwa_icon(&id)));
+            let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(key).or_insert_with(|| pwa_icon(&id, icon_px())));
             if !ic.is_null() {
                 return ic;
             }
@@ -1438,27 +1468,55 @@ fn is_host(exe: &str) -> bool {
     HOSTS.iter().any(|h| exe.rsplit('\\').next() == Some(*h))
 }
 
-/// Icon of the Store app behind an ApplicationFrameHost window (cached by app id), null if it cannot be found.
-unsafe fn store_icon(frame: HWND) -> HICON {
-    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-    let core = FindWindowExW(frame, null_mut(), wide("Windows.UI.Core.CoreWindow").as_ptr(), null());
-    if core.is_null() {
-        return null_mut();
+/// The CoreWindow inside an ApplicationFrameHost frame (the UWP content lives there, not in the frame dialog). It can be
+/// nested (a title-bar child sits in between), so the whole child tree is searched.
+unsafe fn frame_core(frame: HWND) -> HWND {
+    struct Find {
+        cls: Vec<u16>,
+        out: HWND,
     }
+    unsafe extern "system" fn visit(h: HWND, lp: LPARAM) -> i32 {
+        let f = &mut *(lp as *mut Find);
+        if f.out.is_null() {
+            let mut b = [0u16; 64];
+            let n = GetClassNameW(h, b.as_mut_ptr(), 64) as usize;
+            if b[..n] == f.cls[..f.cls.len() - 1] {
+                f.out = h;
+            }
+        }
+        1
+    }
+    let mut f = Find { cls: wide("Windows.UI.Core.CoreWindow"), out: null_mut() };
+    EnumChildWindows(frame, Some(visit), &mut f as *mut _ as LPARAM);
+    f.out
+}
+
+/// The app id of the UWP app behind a CoreWindow, "" if its process cannot be asked.
+unsafe fn core_aumid(core: HWND) -> String {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
     let mut pid = 0u32;
     GetWindowThreadProcessId(core, &mut pid);
     let p = OpenProcess(windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
     if p.is_null() {
-        return null_mut();
+        return String::new();
     }
     let mut buf = [0u16; 256];
     let mut len = buf.len() as u32;
     let ok = GetApplicationUserModelId(p, &mut len, buf.as_mut_ptr()) == 0;
     CloseHandle(p);
-    if !ok {
+    if ok { wstr_of(&buf) } else { String::new() }
+}
+
+/// Icon of the Store app behind an ApplicationFrameHost window (cached by app id), null if it cannot be found.
+unsafe fn store_icon(frame: HWND) -> HICON {
+    let core = frame_core(frame);
+    if core.is_null() {
         return null_mut();
     }
-    let id = format!(r"shell:AppsFolder\{}", wstr_of(&buf));
+    let id = format!(r"shell:AppsFolder\{}", core_aumid(core));
+    if id.ends_with('\\') {
+        return null_mut();
+    }
     EXE_ICONS.with_borrow_mut(|m| *m.entry(id.clone()).or_insert_with(|| item_icon(&id, icon_px())))
 }
 
@@ -1618,7 +1676,7 @@ unsafe fn lnk_icon_file(lnk: &[u16]) -> Option<String> {
 
 /// Icon of an installed web app: the shell's AppsFolder entry of a Chromium PWA carries the *browser's* icon, but the
 /// shortcut Chromium wrote names the app's own .ico. Falls back to null (the shell's icon) when nothing matches.
-unsafe fn pwa_icon(id: &str) -> HICON {
+unsafe fn pwa_icon(id: &str, px: i32) -> HICON {
     let id = id.strip_prefix("pwa:").unwrap_or(id);
     let mut dirs = Vec::new();
     for env in ["APPDATA", "ProgramData"] {
@@ -1653,7 +1711,7 @@ unsafe fn pwa_icon(id: &str) -> HICON {
     }
     let Some(lnk) = found else { return null_mut() };
     let Some(icon) = lnk_icon_file(&wide(&lnk.to_string_lossy())) else { return null_mut() };
-    item_icon(&icon, icon_px())
+    item_icon(&icon, px)
 }
 
 /// The icon a button shows: for a running Chromium PWA the pin's own icon (its shortcut names the app's .ico), or the
@@ -1807,6 +1865,10 @@ fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str, id: &str) 
         return true;
     }
     let args = args.to_lowercase();
+    // a Store app pinned as explorer.exe + "shell:AppsFolder\<id>": the window is that app
+    if let Some(app) = args.strip_prefix(r"shell:appsfolder\") {
+        return app.eq_ignore_ascii_case(id);
+    }
     if let (Some(dir), Some(at)) = (target.strip_suffix(r"\update.exe"), args.find("--processstart")) {
         let name = args[at + "--processstart".len()..].trim_start_matches(['=', ' ', '"']).split(['"', ' ']).next().unwrap_or("");
         return !name.is_empty() && exe.strip_prefix(dir).is_some_and(|r| r.starts_with('\\') && r.rsplit('\\').next() == Some(name));
@@ -3714,6 +3776,9 @@ unsafe fn pin_exe(path: &str, args: &str) {
     // targets are compared with exe_of(), which is lower-case
     let exe = if is_lnk { lnk_target(&wide(path)) } else { path.to_lowercase() };
     let args = if is_lnk { lnk_args(&wide(path)) } else { args.to_string() };
+    // a Store app: a shortcut to explorer.exe's "shell:AppsFolder\<id>" address; the window it starts belongs to the app,
+    // not to explorer, so the pin is matched by that address (`pin_of_other_exe`) and its icon comes from the address
+    let (exe, args) = if path.to_lowercase().starts_with("shell:") { (expand_env(r"%windir%\explorer.exe").to_lowercase(), path.to_string()) } else { (exe, args) };
     let exe = exe.as_str();
     if exe.is_empty() || PINS.with_borrow(|p| p.iter().any(|p| p.target == exe && p.args == args)) {
         return;
@@ -4540,10 +4605,10 @@ fn main() {
         TIPWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, tipc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
         let swc = wide("topbar_alttab");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(sw_proc), hInstance: hi, lpszClassName: swc.as_ptr(), ..zeroed() });
-        SWWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, swc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
+        SWWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, swc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
         let pvc = wide("topbar_preview");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(thumbs::pv_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: pvc.as_ptr(), ..zeroed() });
-        thumbs::PVWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, pvc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
+        thumbs::PVWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, pvc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
         OLD_STATE.set(remember_taskbar_state());
         appbar_new(hwnd);
         // Without explorer nobody is the "taskman" window, so Windows treats minimized windows as loose icons and leaves

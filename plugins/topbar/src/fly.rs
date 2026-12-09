@@ -1536,15 +1536,24 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
         return;
     }
     let file = !path.starts_with("shell:"); // Store apps have no file to run elevated or to show in a folder
+    // is this app already a button on the bar? file apps are matched by target + arguments, Store apps by their address
+    let (bar_target, bar_args) = if file { (lnk_target(&lnk), lnk_args(&lnk)) } else { (String::new(), path.clone()) };
+    let on_bar = crate::PINS.with_borrow(|p| {
+        p.iter().position(|x| {
+            if file { x.target == bar_target && x.args.eq_ignore_ascii_case(&bar_args) } else { x.args.eq_ignore_ascii_case(&path) }
+        })
+    });
     let pin_label = if start_pinned(&path) { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单") };
+    let bar_label = if on_bar.is_some() { t!("Открепить от панели задач", "Unpin from the taskbar", ja: "タスクバーから固定を外す", pt: "Desafixar da barra de tarefas", zh: "从任务栏取消固定") } else { t!("Закрепить на панели задач", "Pin to the taskbar", ja: "タスクバーに固定する", pt: "Fixar na barra de tarefas", zh: "固定到任务栏") };
     let menu = [
         (1, t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开")),
         (2, t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行")),
         (3, t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置")),
         (4, pin_label),
+        (5, bar_label),
     ];
     for (id, label) in menu {
-        if file || id == 1 || id == 4 {
+        if file || id == 1 || id == 4 || id == 5 {
             AppendMenuW(m, MF_STRING, id, wide(label).as_ptr());
         }
     }
@@ -1564,6 +1573,16 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
         4 => {
             start_toggle(&path);
             return; // stay open, the list just changed
+        }
+        5 => {
+            if let Some(i) = on_bar {
+                crate::unpin(i);
+            } else {
+                crate::pin_exe(&path, "");
+            }
+            crate::refresh_buttons();
+            crate::invalidate_bar();
+            return; // stay open: the new button is right there on the bar
         }
         _ => return,
     }

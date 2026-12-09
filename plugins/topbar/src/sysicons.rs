@@ -18,7 +18,7 @@ pub fn list() -> Vec<String> {
     let p = config();
     let mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
     let mut c = CACHE.lock().unwrap();
-    if let Some((m, v)) = c.as_ref().filter(|(m, _)| *m == mtime) {
+    if let Some((_, v)) = c.as_ref().filter(|(m, _)| *m == mtime) {
         return v.clone();
     }
     let v: Vec<String> = if !p.is_file() {

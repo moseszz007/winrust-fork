@@ -2285,17 +2285,15 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             if age < 1.0 && !j.0.is_empty() && app.1 == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
                         });
                         let sel = i == SEL.get();
-                        if pulse > 0.0 || sel {
+                        let row_sel = sel && i >= pins; // the pinned grid is not "selected" the way a list row is
+                        if pulse > 0.0 || row_sel {
                             BUSY.set(BUSY.get() || pulse > 0.0);
-                            fill(dc, *rc, mix(if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
+                            fill(dc, *rc, mix(if row_sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
                         }
-                        g(*a, *rc, if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
+                        g(*a, *rc, if row_sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if row_sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
                         let ic = icon_of_path(&app.1);
                         if i < pins {
                             // pinned app: a tile in the grid, icon over a centred label
-                            if sel {
-                                fill(dc, RECT { left: rc.left, top: rc.top + sc(6), right: rc.left + sc(3), bottom: rc.bottom - sc(6) }, pal().accent, sc(3));
-                            }
                             let sz = sc(34);
                             let ix = rc.left + (rc.right - rc.left - sz) / 2;
                             let ic = start_icon(&app.1, sz);
@@ -2303,7 +2301,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                                 DrawIconEx(dc, ix, rc.top + sc(8), ic, sz, sz, 0, null_mut(), DI_NORMAL);
                             }
                             SelectObject(dc, f_txt);
-                            text(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(48), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, if sel { pal().accent } else { pal().text }, DT_CENTER | DT_END_ELLIPSIS);
+                            text(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(48), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
                             continue;
                         }
                         let path = wstr(&app.1);

@@ -353,12 +353,12 @@ fn wl_w() -> i32 {
     unsafe {
         let [_, f_small, _, _] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
-        let mut w = sc(10);
+        let mut w = sc(12);
         for d in &devs {
-            w += wireless::chip_w(dc, &format!("{}%", d.pct), f_small) + sc(12);
+            w += wireless::chip_w(dc, &format!("{}%", d.pct), f_small) + sc(14);
         }
         DeleteDC(dc);
-        w + sc(2)
+        w + sc(8)
     }
 }
 /// Width and height of `s` in the font `f` of `dc`.
@@ -2860,6 +2860,29 @@ unsafe fn badge_font() -> HFONT {
     })
 }
 
+thread_local! {
+    static DEV_FONT: Cell<(HFONT, u32, i32)> = const { Cell::new((null_mut(), 0, 0)) };
+}
+
+/// The device glyphs on the battery chips: the icon face at `px` physical pixels, so the mouse and headset read at any
+/// icon size (the bar's own glyph font follows the app-icon size and is too small for them).
+pub(crate) unsafe fn dev_font(px: i32) -> HFONT {
+    let key = SCALE.get().to_bits();
+    DEV_FONT.with(|c| {
+        let (f, k, p) = c.get();
+        if !f.is_null() && k == key && p == px {
+            return f;
+        }
+        if !f.is_null() {
+            DeleteObject(f);
+        }
+        let face = wide(winrust_common::style::icon_face());
+        let nf = CreateFontW(-px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        c.set((nf, key, px));
+        nf
+    })
+}
+
 /// Repaints the bar (an unread counter changed).
 pub(crate) fn invalidate_bar() {
     let h = BAR.load(Relaxed) as HWND;
@@ -3011,7 +3034,7 @@ unsafe fn paint(hwnd: HWND) {
     if wl > 0 {
         let wr = RECT { left: tb.left, top, right: tb.left + wl, bottom: bot };
         glow(dc, WL_I, hot == WL_I, wr, pal().bg, pal().hover, sc(8));
-        let mut x = tb.left + sc(10);
+        let mut x = tb.left + sc(12);
         for d in wireless::devices() {
             let pct = format!("{}%", d.pct);
             let col = if d.charging { GOOD } else if d.pct <= 15 { BAD } else if d.pct <= 40 { rgb(255, 185, 0) } else { pal().text };
@@ -3021,12 +3044,12 @@ unsafe fn paint(hwnd: HWND) {
                 wireless::Kind::Keyboard => "\u{E765}",
                 wireless::Kind::Other => "\u{E83F}",
             };
-            SelectObject(dc, f_glyph);
-            text(dc, glyph, RECT { left: x, top, right: x + icon_sc(14), bottom: bot }, col, DT_CENTER);
+            SelectObject(dc, dev_font(icon_sc(15)));
+            text(dc, glyph, RECT { left: x, top, right: x + icon_sc(18), bottom: bot }, col, DT_CENTER);
             SelectObject(dc, f_small);
             let tw = text_size(dc, f_small, &pct).0;
-            text(dc, &pct, RECT { left: x + icon_sc(14) + sc(4), top, right: x + icon_sc(14) + sc(4) + tw, bottom: bot }, col, DT_LEFT);
-            x += icon_sc(14) + sc(4) + tw + sc(12);
+            text(dc, &pct, RECT { left: x + icon_sc(18) + sc(5), top, right: x + icon_sc(18) + sc(5) + tw, bottom: bot }, col, DT_LEFT);
+            x += icon_sc(18) + sc(5) + tw + sc(14);
         }
     }
     let x0 = tb.left + wl;

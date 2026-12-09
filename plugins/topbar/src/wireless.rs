@@ -251,7 +251,7 @@ pub fn tooltip() -> String {
 
 /// How wide one device chip is at this scale, the device glyph and the percentage included.
 pub(crate) unsafe fn chip_w(dc: HDC, pct: &str, f_small: HFONT) -> i32 {
-    icon_sc(14) + sc(4) + text_size(dc, f_small, pct).0
+    icon_sc(18) + sc(5) + text_size(dc, f_small, pct).0
 }
 
 /// Re-reads the history on the next `devices()` call.

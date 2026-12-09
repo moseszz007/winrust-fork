@@ -1819,8 +1819,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     crate::wireless::Kind::Keyboard => "\u{E765}",
                     crate::wireless::Kind::Other => "\u{E83F}",
                 };
-                SelectObject(dc, f_glyph);
-                text(dc, glyph, r(24, top + 12, 46, top + 34), pal().text, DT_CENTER);
+                SelectObject(dc, crate::dev_font(sc(17)));
+                text(dc, glyph, r(22, top + 10, 48, top + 36), pal().text, DT_CENTER);
                 SelectObject(dc, f_small);
                 text(dc, &d.name, r(52, top + 5, w - 96, top + 24), pal().text, DT_LEFT | DT_END_ELLIPSIS);
                 let bar = r(52, top + 30, w - 88, top + 38);

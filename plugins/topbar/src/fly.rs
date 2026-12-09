@@ -1932,7 +1932,12 @@ unsafe fn paint_weather(dc: HDC, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f
     text(dc, &hint, r(22, h - 88, w - 22, h - 68), if note.is_empty() { pal().dim } else { WARN }, DT_LEFT);
     SelectObject(dc, f_txt);
     let label = if editing { CITY_BUF.with_borrow(|b| b.clone()) } else { city.clone() };
-    text(dc, &label, r(26, h - 66, w - 56, h - 18), pal().text, DT_LEFT);
+    let (shown, col) = if label.is_empty() && !editing {
+        (t!("Укажите город", "Set a city", ja: "都市を設定", pt: "Defina uma cidade", zh: "设置城市").to_string(), pal().dim)
+    } else {
+        (label.clone(), pal().text)
+    };
+    text(dc, &shown, r(26, h - 66, w - 56, h - 18), col, DT_LEFT);
     if editing {
         let tw = text_size(dc, f_txt, &label).0;
         let cx = sc(26) + tw + sc(1);

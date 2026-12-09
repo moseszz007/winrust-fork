@@ -11,8 +11,8 @@ const PLACES: [(&str, &str, &str); 10] = [
     ("pictures", "\u{E91B}", r"shell:My Pictures"),
     ("music", "\u{E8D6}", r"shell:My Music"),
     ("videos", "\u{E714}", r"shell:My Video"),
-    ("control", "\u{E770}", ""),
-    ("winsettings", "\u{E713}", ""),
+    ("control", "\u{E9E9}", ""),
+    ("winsettings", "\u{EA86}", ""),
     ("recycle", "\u{E74D}", r"shell:RecycleBinFolder"),
 ];
 
@@ -109,6 +109,7 @@ fn arke() -> Option<PathBuf> {
 
 /// Opens a folder in Arke (the user's file manager); the file manager of last resort otherwise.
 unsafe fn file_manager(folder: Option<&str>) {
+    AllowSetForegroundWindow(u32::MAX); // Arke runs as its own process: it may take the click's foreground right
     if let Some(a) = arke() {
         let mut cmd = Command::new(a);
         match folder {
@@ -128,6 +129,7 @@ unsafe fn file_manager(folder: Option<&str>) {
 /// Runs the i-th button: a system place, Windows' own settings, or a shell folder.
 pub unsafe fn run(i: usize) {
     let Some(key) = list().get(i).copied() else { return };
+    AllowSetForegroundWindow(u32::MAX); // whatever starts here may take the click's foreground right
     match key {
         "explorer" => {
             let home = std::env::var_os("USERPROFILE").map(|h| h.to_string_lossy().to_string());

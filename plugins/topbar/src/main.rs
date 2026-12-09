@@ -185,6 +185,7 @@ struct Btn {
     wins: Vec<HWND>,
     icon: HICON, // the window's icon for unpinned buttons, looked up on refresh, not every animation frame
     aumid: String, // lower-case AppUserModelID: what the notification counters are matched by, "" if none
+    unread: u32, // the number an app puts in its window title ("(3) Telegram"), 0 if none
     mon: isize, // the other monitor whose bar alone shows it; 0 = primary
 }
 
@@ -1175,6 +1176,15 @@ unsafe fn lnk_target(lnk: &[u16]) -> String {
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
+    // a pin of a Store app carries its app id in the shortcut: the shell draws that icon even when the target is a
+    // shell:AppsFolder path or an exe without an icon of its own
+    let id = lnk_aumid(lnk);
+    if !id.is_empty() {
+        let ic = item_icon(&format!(r"shell:AppsFolder\{id}"), icon_px());
+        if !ic.is_null() {
+            return ic;
+        }
+    }
     let ic = msix_exe_icon(target);
     if !ic.is_null() {
         return ic;
@@ -1571,8 +1581,8 @@ thread_local! {
 fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
-    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), aumid: String::new(), mon: 0 }];
-    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), aumid: pins[i].aumid.clone(), mon: 0 })));
+    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), aumid: String::new(), unread: 0, mon: 0 }];
+    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), aumid: pins[i].aumid.clone(), unread: 0, mon: 0 })));
     let mut loose: Vec<HWND> = Vec::new();
     let explorer = file_explorer_exe();
     let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
@@ -1609,7 +1619,7 @@ fn refresh_buttons() {
                 Some(i) => btns[i].wins.push(w),
                 None => {
                     let (id, icon) = unsafe { win_meta(w) };
-                    btns.push(Btn { pin: None, wins: vec![w], icon, aumid: id, mon: 0 });
+                    btns.push(Btn { pin: None, wins: vec![w], icon, aumid: id, unread: 0, mon: 0 });
                     keys.push(key);
                 }
             }
@@ -1633,6 +1643,10 @@ fn refresh_buttons() {
             b.aumid = unsafe { win_meta(w) }.0;
         }
     }
+    // some apps put the unread number in the window title ("(3) Telegram"); that is the fallback when there are no toasts
+    for b in btns.iter_mut() {
+        b.unread = b.wins.iter().filter_map(|&w| unsafe { title_count(w) }).max().unwrap_or(0);
+    }
     PRIMARY_N.set(primary);
     BTNS.set(btns);
 }
@@ -1649,7 +1663,7 @@ fn by_monitor(btns: Vec<Btn>, main: isize, of: impl Fn(HWND) -> isize) -> (Vec<B
             let wins: Vec<HWND> = b.wins.iter().copied().filter(|&w| of(w) == m).collect();
             // secondary bars draw Start and idle pins from the primary entries
             if !wins.is_empty() || (m == main && (i == 0 || b.pin.is_some())) {
-                out.push(Btn { pin: b.pin, wins, icon: b.icon, aumid: b.aumid.clone(), mon: if m == main { 0 } else { m } });
+                out.push(Btn { pin: b.pin, wins, icon: b.icon, aumid: b.aumid.clone(), unread: b.unread, mon: if m == main { 0 } else { m } });
             }
         }
         if m == main {
@@ -1670,6 +1684,40 @@ thread_local! {
     static META: RefCell<HashMap<usize, (u32, u64, String, HICON)>> = RefCell::new(HashMap::new());
 }
 const META_TTL: u64 = 4000;
+
+/// Unread count some apps put in the window title ("(3) Telegram", "Telegram (3)"); None if there is none.
+unsafe fn title_count(w: HWND) -> Option<u32> {
+    let len = GetWindowTextLengthW(w);
+    if len <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    let n = GetWindowTextW(w, buf.as_mut_ptr(), len + 1);
+    if n <= 0 {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&buf[..n as usize]);
+    let s = s.trim();
+    let num = |t: &str| -> Option<u32> {
+        let d: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+        d.parse::<u32>().ok().filter(|v| (1..=999).contains(v))
+    };
+    if let Some(rest) = s.strip_prefix('(') {
+        if let Some((inside, _)) = rest.split_once(')') {
+            if let Some(v) = num(inside) {
+                return Some(v);
+            }
+        }
+    }
+    if s.ends_with(')') {
+        if let Some(pos) = s.rfind('(') {
+            if let Some(v) = num(&s[pos + 1..s.len() - 1]) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
 
 unsafe fn win_meta(w: HWND) -> (String, HICON) {
     let mut pid = 0u32;
@@ -2598,13 +2646,8 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
                 fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
             }
             if i == 0 {
-                let t = ((icon_sc(8) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
-                let g = sc(1).max(1);
-                let tint = start_tint(pal().accent, pal().text);
-                for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
-                    let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
-                    fill(dc, RECT { left: px, top: py, right: px + t, bottom: py + t }, tint[k], sc(3));
-                }
+                let cx = (r.left + r.right) / 2;
+                draw_start_logo(dc, cx, mid, th, tp);
                 continue;
             }
             let ic = match b.pin {
@@ -2773,6 +2816,20 @@ pub(crate) fn invalidate_bar() {
     }
 }
 
+/// The Windows logo: four sharp squares with a gap of a tenth of the box, scaled with the icon size.
+unsafe fn draw_start_logo(dc: HDC, cx: i32, cy: i32, th: f32, tp: f32) {
+    let total = ((icon_sc(18) as f32) * (1.0 + 0.10 * th) * (1.0 - 0.20 * tp)) as i32;
+    let gap = (total / 10).max(1);
+    let tile = (total - gap) / 2;
+    let (x0, y0) = (cx - (2 * tile + gap) / 2, cy - (2 * tile + gap) / 2);
+    let tint = start_tint(pal().accent, pal().text);
+    for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
+        let px = x0 + if dx < 0 { 0 } else { tile + gap };
+        let py = y0 + if dy < 0 { 0 } else { tile + gap };
+        fill(dc, RECT { left: px, top: py, right: px + tile, bottom: py + tile }, tint[k], 0);
+    }
+}
+
 /// The four tiles of the Start logo: the Windows 11 blue by default, the Windows 10 four colours, or the theme's accent.
 fn start_tint(accent: u32, text: u32) -> [u32; 4] {
     match i18n::style::start_icon() {
@@ -2829,13 +2886,8 @@ unsafe fn paint(hwnd: HWND) {
             }
             if i == 0 {
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
-                let t = ((icon_sc(8) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
-                let (g, cx) = (sc(1).max(1), (r.left + r.right) / 2);
-                let tint = start_tint(pal().accent, pal().text);
-                for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
-                    let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
-                    fill(dc, RECT { left: px, top: py, right: px + t, bottom: py + t }, tint[k], sc(3));
-                }
+                let cx = (r.left + r.right) / 2;
+                draw_start_logo(dc, cx, mid, th, tp);
                 continue;
             }
             let ic = match b.pin {
@@ -2849,7 +2901,8 @@ unsafe fn paint(hwnd: HWND) {
             if !ic.is_null() {
                 DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
-            if let Some(n) = badges::count(&b.aumid) {
+            let n = badges::count(&b.aumid).unwrap_or(0).max(b.unread);
+            if n > 0 {
                 // the red circle with the number of unread notifications, top right of the icon
                 let d = sc(14).min(l.bw - sc(2));
                 let br = RECT { left: x + l.bw - d - sc(1), top: top + sc(1), right: x + l.bw - sc(1), bottom: top + sc(1) + d };
@@ -4462,7 +4515,7 @@ mod monitor_tests {
     #[test]
     fn each_bar_gets_its_own_windows() {
         let h = |n: usize| n as HWND;
-        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), aumid: String::new(), mon: 0 };
+        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), aumid: String::new(), unread: 0, mon: 0 };
         // window numbers double as their monitor: 1 = primary, 2 = the other one
         let (out, primary) = by_monitor(vec![b(None, vec![]), b(Some(0), vec![h(2)]), b(None, vec![h(1), h(2)])], 1, |w| w as isize);
         let got: Vec<(isize, usize)> = out.iter().map(|b| (b.mon, b.wins.len())).collect();

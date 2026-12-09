@@ -1339,7 +1339,7 @@ pub fn toggle(k: Kind) {
         QUERY.set(String::new());
         SELALL.set(false);
         SCROLL.set(0);
-        SEL.set(0);
+        SEL.set(usize::MAX); // nothing is highlighted until the arrow keys pick a row
         PASS.set(None);
         NOTE.set(String::new());
         CONFIRM.set(-1);
@@ -2538,7 +2538,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             // arrows move the row Enter opens; the list scrolls to keep it in view
             let n = filtered().len();
             if n > 0 {
-                let s = if wp == VK_DOWN as usize { (SEL.get() + 1).min(n - 1) } else { SEL.get().saturating_sub(1) };
+                let cur = SEL.get();
+                let s = if wp == VK_DOWN as usize {
+                    if cur == usize::MAX { 0 } else { (cur + 1).min(n - 1) }
+                } else if cur == usize::MAX {
+                    n - 1
+                } else {
+                    cur.saturating_sub(1)
+                };
                 SEL.set(s);
                 let f = filtered();
                 let (sw, sh) = size(Kind::Start);
@@ -2562,7 +2569,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
                     QUERY.set(String::new()); // Esc clears the search first, the next one closes
                     SCROLL.set(0);
-                    SEL.set(0);
+                    SEL.set(usize::MAX);
                 } else {
                     close();
                     return 0;

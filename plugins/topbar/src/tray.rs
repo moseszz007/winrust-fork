@@ -46,17 +46,31 @@ fn own_icon(guid: &[u8; 16]) -> bool {
 /// WM_COPYDATA (dwData 1) from Shell_NotifyIcon: u32 magic, u32 NIM_*, then the platform-neutral NOTIFYICONDATA
 /// (32-bit handles): hWnd@12 uID@16 uFlags@20 callback@24 hIcon@28 dwState@288 mask@292 version@808 guid@944.
 pub(crate) unsafe fn tray_msg(d: &[u8]) {
-    let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
-    let (op, flags, uid) = (u(4), u(20), u(16));
-    let h = u(12) as i32 as isize as HWND;
-    let guid: [u8; 16] = if flags & 0x20 != 0 { d[944..960].try_into().unwrap() } else { [0; 16] };
+    // A short or pre-V4 NOTIFYICONDATA must be ignored, never indexed past its end: release builds abort on panic,
+    // so a malformed WM_COPYDATA could take the whole bar down (#423).
+    if d.len() < 32 {
+        return;
+    }
+    let u = |o: usize| d.get(o..o + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+    let (Some(op), Some(flags), Some(uid)) = (u(4), u(20), u(16)) else { return };
+    let h = u(12).unwrap_or(0) as i32 as isize as HWND;
+    let guid: [u8; 16] = if flags & 0x20 != 0 {
+        let Some(g) = d.get(944..960) else { return };
+        g.try_into().unwrap()
+    } else {
+        [0; 16]
+    };
     TAPPS.with_borrow_mut(|t| {
         let pos = t.iter().position(|x| x.hwnd == h && x.uid == uid && x.guid == guid);
         match (op, pos) {
             (2, Some(i)) => {
                 DestroyIcon(t.remove(i).icon);
             }
-            (4, Some(i)) => t[i].ver = u(808),
+            (4, Some(i)) => {
+                if let Some(v) = u(808) {
+                    t[i].ver = v;
+                }
+            }
             (0 | 1, _) => {
                 let i = match pos {
                     Some(i) => i,
@@ -73,10 +87,12 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                 };
                 let x = &mut t[i];
                 if flags & 1 != 0 {
-                    x.cb = u(24);
+                    if let Some(v) = u(24) {
+                        x.cb = v;
+                    }
                 }
                 if flags & 2 != 0 {
-                    let ic = CopyIcon(u(28) as i32 as isize as HICON);
+                    let ic = CopyIcon(u(28).unwrap_or(0) as i32 as isize as HICON);
                     if !ic.is_null() {
                         if !x.icon.is_null() {
                             DestroyIcon(x.icon);
@@ -85,11 +101,17 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                     }
                 }
                 if flags & 4 != 0 {
-                    let w: Vec<u16> = d[32..288].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
-                    x.tip = String::from_utf16_lossy(&w);
+                    if let Some(slice) = d.get(32..288) {
+                        let w: Vec<u16> = slice.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                        x.tip = String::from_utf16_lossy(&w);
+                    }
                 }
-                if flags & 8 != 0 && u(292) & 1 != 0 {
-                    x.hidden = u(288) & 1 != 0; // NIS_HIDDEN
+                if flags & 8 != 0 {
+                    if let (Some(mask), Some(state)) = (u(292), u(288)) {
+                        if mask & 1 != 0 {
+                            x.hidden = state & 1 != 0; // NIS_HIDDEN
+                        }
+                    }
                 }
             }
             _ => {}

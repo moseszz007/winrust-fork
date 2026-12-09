@@ -2408,7 +2408,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_MOUSEWHEEL => {
             let up = (wp >> 16) as i16 > 0;
             match k {
-                Kind::Quick => add_volume(if up { 2 } else { -2 }),
+                // A wheel notch over Quick Settings went to the system volume wherever the pointer was (#392): only
+                // the volume slider and the volume keys change it now.
+                Kind::Quick => {}
                 Kind::Start => SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(filtered().len().saturating_sub(ROWS)) }),
                 _ => {}
             }

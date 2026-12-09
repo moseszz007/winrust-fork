@@ -1,49 +1,74 @@
 //! topbar: status (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
+/// The endpoint in use now, asked of Windows every time (like rust-settings): after a switch to another output (a
+/// Bluetooth headset, a USB DAC, our own audio picker) the old endpoint is still there and still answers, so a held one
+/// takes the writes and reports back the value it was just given — the slider moves and the sound does not follow
+/// (#344, #360, #361). One lookup is about a millisecond.
 pub(crate) unsafe fn endpoint() -> Option<IAudioEndpointVolume> {
-    EP.with_borrow_mut(|e| {
-        if e.is_none() {
-            *e = (|| -> windows::core::Result<IAudioEndpointVolume> {
-                let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)
-            })()
-            .ok();
-        }
-        e.clone()
-    })
+    (|| -> windows::core::Result<IAudioEndpointVolume> {
+        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)
+    })()
+    .ok()
+}
+
+unsafe fn read_vol(e: &IAudioEndpointVolume) -> Option<(i32, bool)> {
+    Some(((e.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as i32, e.GetMute().ok()?.as_bool()))
+}
+
+/// What a slider value means: the scalar to set, and whether it also mutes. 0 mutes, because some drivers keep
+/// playing sound at 0; anything above 0 unmutes.
+fn vol_target(v: i32) -> (f32, bool) {
+    let v = v.clamp(0, 100);
+    (v as f32 / 100.0, v == 0)
+}
+
+/// Writes `v` to `e` and takes back what the device reports, so a step looks the endpoint up once.
+unsafe fn write_vol(e: &IAudioEndpointVolume, v: i32) {
+    let (scalar, mute) = vol_target(v);
+    let _ = e.SetMasterVolumeLevelScalar(scalar, null());
+    let _ = e.SetMute(mute, null());
+    VOL.set(read_vol(e).unwrap_or((-1, false)));
 }
 
 pub(crate) unsafe fn read_volume() {
-    let v = endpoint().and_then(|e| Some(((e.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as i32, e.GetMute().ok()?.as_bool())));
-    if v.is_none() {
-        EP.set(None); // device changed: look the endpoint up again next time
-    }
-    VOL.set(v.unwrap_or((-1, false)));
+    VOL.set(endpoint().and_then(|e| read_vol(&e)).unwrap_or((-1, false)));
 }
 
 pub(crate) unsafe fn set_volume(v: i32) {
-    EP.set(None); // the default device may have changed since (headphones): set the one that plays now
     if let Some(e) = endpoint() {
-        let _ = e.SetMasterVolumeLevelScalar(v.clamp(0, 100) as f32 / 100.0, null());
-        let _ = e.SetMute(v <= 0, null()); // some drivers still play at 0 (#340)
-        read_volume();
+        write_vol(&e, v);
     }
 }
 
 pub(crate) unsafe fn add_volume(delta: i32) {
     if let Some(e) = endpoint() {
-        let v = (VOL.get().0.max(0) + delta).clamp(0, 100);
-        let _ = e.SetMasterVolumeLevelScalar(v as f32 / 100.0, null());
-        let _ = e.SetMute(v == 0, null());
-        read_volume();
+        let from = read_vol(&e).map_or(VOL.get().0, |v| v.0); // this device's own level, not the last poll's
+        write_vol(&e, from.max(0) + delta);
     }
 }
 
 pub(crate) unsafe fn toggle_mute() {
     if let Some(e) = endpoint() {
-        let _ = e.SetMute(!VOL.get().1, null());
-        read_volume();
+        if let Some((pct, muted)) = read_vol(&e) {
+            let _ = e.SetMute(!muted, null());
+            VOL.set((pct, !muted));
+        }
+    }
+}
+
+#[cfg(test)]
+mod vol_tests {
+    use super::vol_target;
+
+    #[test]
+    fn a_slider_value_sets_the_scalar_and_mutes_at_zero() {
+        assert_eq!(vol_target(0), (0.0, true));
+        assert_eq!(vol_target(73), (0.73, false));
+        assert_eq!(vol_target(100), (1.0, false));
+        assert_eq!(vol_target(-4), (0.0, true));
+        assert_eq!(vol_target(140), (1.0, false));
     }
 }
 

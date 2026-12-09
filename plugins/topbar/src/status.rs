@@ -98,6 +98,38 @@ pub(crate) unsafe fn read_wifi() {
         let lvl = hint.ConnectivityLevel;
         lvl == NetworkConnectivityLevelHintInternetAccess || lvl == NetworkConnectivityLevelHintConstrainedInternetAccess
     });
+    WIRED.set(wired_up());
+}
+
+/// An Ethernet adapter with the cable in: Windows' own tray then shows the Ethernet icon even while Wi-Fi is connected.
+unsafe fn wired_up() -> bool {
+    use windows_sys::Win32::{
+        NetworkManagement::{
+            IpHelper::{GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST},
+            Ndis::IfOperStatusUp,
+        },
+        Networking::WinSock::AF_UNSPEC,
+    };
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size = 0u32;
+    GetAdaptersAddresses(AF_UNSPEC as u32, flags, null(), null_mut(), &mut size);
+    if size == 0 {
+        return false;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let aa = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
+    if GetAdaptersAddresses(AF_UNSPEC as u32, flags, null(), aa, &mut size) != 0 {
+        return false;
+    }
+    let mut p = aa;
+    while !p.is_null() {
+        let a = &*p;
+        if a.IfType == 6 && a.OperStatus == IfOperStatusUp { // IF_TYPE_ETHERNET_CSMACD
+            return true;
+        }
+        p = a.Next;
+    }
+    false
 }
 
 /// What the network icon shows.
@@ -106,14 +138,17 @@ pub(crate) enum Link {
     Wifi(i32),      // on wifi with internet, signal 0..100
     NoInternet(i32), // on wifi, but no way out
     Cable,          // internet over ethernet
+    CableNoInternet, // cable in, but no way out
     Offline,        // no connection at all
 }
 
 pub(crate) fn net() -> Link {
-    match (WIFI.get(), INET.get()) {
-        (q, true) if q >= 0 => Link::Wifi(q),
-        (q, false) if q >= 0 => Link::NoInternet(q),
-        (_, true) => Link::Cable,
+    match (WIRED.get(), WIFI.get(), INET.get()) {
+        (true, _, true) => Link::Cable, // a cable beats Wi-Fi, as in Windows' own tray
+        (true, _, false) => Link::CableNoInternet,
+        (false, q, true) if q >= 0 => Link::Wifi(q),
+        (false, q, false) if q >= 0 => Link::NoInternet(q),
+        (_, _, true) => Link::Cable,
         _ => Link::Offline,
     }
 }
@@ -207,6 +242,10 @@ pub(crate) unsafe fn net_icon(dc: HDC, cx: i32, cy: i32, s: i32, f_glyph: HFONT)
         Link::Cable => {
             SelectObject(dc, f_glyph);
             text(dc, "\u{E839}", RECT { left: cx - s, top: cy - s, right: cx + s, bottom: cy + s }, on, DT_CENTER);
+        }
+        Link::CableNoInternet => {
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E839}", RECT { left: cx - s, top: cy - s, right: cx + s, bottom: cy + s }, mix(on, pal().bg, 0.3), DT_CENTER);
         }
     }
 }

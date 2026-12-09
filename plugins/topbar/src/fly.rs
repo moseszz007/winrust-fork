@@ -1870,6 +1870,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     Link::Wifi(_) => None,
                     Link::NoInternet(_) => Some((t!("Подключено, но интернета нет", "Connected, no internet", ja: "接続済み、インターネットなし", pt: "Conectado, sem internet", zh: "已连接，无 Internet").to_string(), WARN)),
                     Link::Cable => Some((t!("Интернет по кабелю", "Online over a cable", ja: "有線でオンライン", pt: "Online por cabo", zh: "有线联网").into(), pal().dim)),
+                    Link::CableNoInternet => Some((t!("Кабель подключён, но интернета нет", "Cable connected, no internet", ja: "有線接続、インターネットなし", pt: "Cabo conectado, sem internet", zh: "已连接网线，无 Internet").into(), WARN)),
                     Link::Offline if on => Some((t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接").into(), pal().dim)),
                     Link::Offline => Some((t!("Выключен", "Turned off", ja: "オフ", pt: "Desligado", zh: "已关闭").into(), pal().dim)),
                 }

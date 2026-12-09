@@ -309,6 +309,7 @@ thread_local! {
     static BAT: Cell<(i32, bool)> = const { Cell::new((-1, false)) }; // (percent or -1 = no battery, on AC)
     static VOL: Cell<(i32, bool)> = const { Cell::new((-1, false)) }; // (percent or -1 = unknown, muted)
     static WIFI: Cell<i32> = const { Cell::new(-1) }; // signal quality 0..100, -1 = not on wifi
+    static WIRED: Cell<bool> = const { Cell::new(false) }; // an Ethernet adapter is up (cable plugged)
     static INET: Cell<bool> = const { Cell::new(true) }; // Windows sees a way to the internet (any adapter)
     static TICK: Cell<u32> = const { Cell::new(0) };
     static EP: RefCell<Option<IAudioEndpointVolume>> = const { RefCell::new(None) };
@@ -571,6 +572,7 @@ unsafe fn tip_text(h: i32) -> String {
             Link::Wifi(q) => tf!("Wi‑Fi · сигнал {q}%", "Wi‑Fi · signal {q}%", ja: "Wi‑Fi · 信号 {q}%", pt: "Wi‑Fi · sinal {q}%", zh: "Wi‑Fi · 信号 {q}%"),
             Link::NoInternet(_) => t!("Wi‑Fi подключён, но интернета нет", "Wi‑Fi connected, no internet", ja: "Wi‑Fi 接続済み、インターネットなし", pt: "Wi‑Fi conectado, sem internet", zh: "Wi‑Fi 已连接，无 Internet").into(),
             Link::Cable => t!("Интернет по кабелю", "Internet over a cable", ja: "有線のインターネット", pt: "Internet por cabo", zh: "有线网络").into(),
+            Link::CableNoInternet => t!("Кабель подключён, но интернета нет", "Cable connected, no internet", ja: "有線接続、インターネットなし", pt: "Cabo conectado, sem internet", zh: "已连接网线，无 Internet").into(),
             Link::Offline => t!("Нет подключения к сети", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接").into(),
         },
         VOL_I => vol_tip(),
@@ -599,9 +601,9 @@ unsafe fn tip_text(h: i32) -> String {
 
 fn vol_tip() -> String {
     match VOL.get() {
-        (v, false) if v >= 0 => format!("Volume {v}%"),
-        (_, true) => "Muted".into(),
-        _ => "Volume".into(),
+        (v, false) if v >= 0 => tf!("Громкость {v}%", "Volume {v}%", ja: "音量 {v}%", pt: "Volume {v}%", zh: "音量 {v}%"),
+        (_, true) => t!("Без звука", "Muted", ja: "ミュート", pt: "Sem som", zh: "静音").into(),
+        _ => t!("Громкость", "Volume", ja: "音量", pt: "Volume", zh: "音量").into(),
     }
 }
 
@@ -4427,9 +4429,10 @@ mod tests {
     }
     #[test]
     fn network_icon_state() {
-        use super::{INET, Link, WIFI, arcs_lit, net};
+        use super::{INET, Link, WIFI, WIRED, arcs_lit, net};
         let at = |q: i32, inet: bool| {
             WIFI.set(q);
+            WIRED.set(false);
             INET.set(inet);
             net()
         };
@@ -4437,6 +4440,14 @@ mod tests {
         assert!(at(80, false) == Link::NoInternet(80)); // wifi without a way out: the warning icon
         assert!(at(-1, true) == Link::Cable);
         assert!(at(-1, false) == Link::Offline); // nothing at all: the crossed-out wifi icon
+        // a cable in beats Wi-Fi, as in Windows' own tray
+        WIFI.set(80);
+        WIRED.set(true);
+        INET.set(true);
+        assert!(net() == Link::Cable);
+        INET.set(false);
+        assert!(net() == Link::CableNoInternet);
+        WIRED.set(false);
         assert_eq!((arcs_lit(0), arcs_lit(40), arcs_lit(100)), (1, 2, 3));
     }
 

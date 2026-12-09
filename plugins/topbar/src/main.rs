@@ -2845,16 +2845,26 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let act = b.wins.contains(&fg);
             let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
+            if i == 0 {
+                // the original taskbar's Start: a small rounded square behind the logo, no hover growth
+                let side = sc(40).min(l.bw).min(r.right - r.left);
+                let sq = RECT {
+                    left: r.left + (r.right - r.left - side) / 2,
+                    top: y + (l.bw - side) / 2,
+                    right: r.left + (r.right - r.left + side) / 2,
+                    bottom: y + (l.bw + side) / 2,
+                };
+                if th > 0.01 || tp > 0.0 {
+                    fill(dc, sq, mix(mix(pal().bg, pal().hover, th), pal().accent, 0.5 * tp), sc(8));
+                }
+                draw_start_logo(dc, (r.left + r.right) / 2, mid, tp);
+                continue;
+            }
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
             }
             if att {
                 fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
-            }
-            if i == 0 {
-                let cx = (r.left + r.right) / 2;
-                draw_start_logo(dc, cx, mid, th, tp);
-                continue;
             }
             let ic = button_icon(b);
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
@@ -3100,8 +3110,9 @@ pub(crate) fn invalidate_bar() {
 }
 
 /// The Windows logo: four sharp squares with a gap of a tenth of the box, scaled with the icon size.
-unsafe fn draw_start_logo(dc: HDC, cx: i32, cy: i32, th: f32, tp: f32) {
-    let total = ((icon_sc(18) as f32) * (1.0 + 0.10 * th) * (1.0 - 0.20 * tp)) as i32;
+unsafe fn draw_start_logo(dc: HDC, cx: i32, cy: i32, tp: f32) {
+    // the original taskbar's logo: 24 px of four equal tiles with a 2 px gap, shrinking a little while pressed
+    let total = ((icon_sc(24) as f32) * (1.0 - 0.20 * tp)) as i32;
     let gap = (total / 10).max(1);
     let tile = (total - gap) / 2;
     let (x0, y0) = (cx - (2 * tile + gap) / 2, cy - (2 * tile + gap) / 2);
@@ -3161,17 +3172,22 @@ unsafe fn paint(hwnd: HWND) {
             let act = b.wins.contains(&fg);
             let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
+            if i == 0 {
+                // like the original taskbar: a small rounded square behind the logo, not a wide pill; the logo itself
+                // does not grow on hover, it only squeezes a little while pressed
+                let side = sc(40).min(l.bw).min(bot - top);
+                let sq = RECT { left: x + (l.bw - side) / 2, top: top + ((bot - top) - side) / 2, right: x + (l.bw + side) / 2, bottom: top + ((bot - top) + side) / 2 };
+                if th > 0.01 || tp > 0.0 {
+                    fill(dc, sq, mix(mix(pal().bg, pal().hover, th), pal().accent, 0.5 * tp), sc(8));
+                }
+                draw_start_logo(dc, x + l.bw / 2, mid, tp);
+                continue;
+            }
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
             }
             if att {
                 fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
-            }
-            if i == 0 {
-                // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
-                let cx = (r.left + r.right) / 2;
-                draw_start_logo(dc, cx, mid, th, tp);
-                continue;
             }
             let ic = button_icon(b);
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)

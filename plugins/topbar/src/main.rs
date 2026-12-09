@@ -555,7 +555,7 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 // ---------- tray tooltip: a small popup under the icon after the mouse rests on it ----------
 
 unsafe fn tip_font() -> HFONT {
-    CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr())
+    CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 6, 0, wide(ui_face()).as_ptr())
 }
 
 unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -2919,7 +2919,7 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
     });
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
     let sface = wide(winrust_common::style::small_face());
-    let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
+    let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 6, 0, f.as_ptr());
     let icon_px = (16.0 * icon_size as f32 / 100.0).round() as i32;
     let fonts = [font(&face, 13 * pct / 100, 400), font(&sface, 12 * pct / 100, 400), font(&gface, icon_px, 400), font(&face, 13 * pct / 100, 600)];
     FONTS.set((fonts, key));
@@ -2942,7 +2942,7 @@ unsafe fn badge_font() -> HFONT {
             DeleteObject(f);
         }
         let face = wide(ui_face());
-        let nf = CreateFontW(-sc(8), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        let nf = CreateFontW(-sc(8), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 6, 0, face.as_ptr());
         c.set((nf, key));
         nf
     })
@@ -2965,7 +2965,7 @@ pub(crate) unsafe fn dev_font(px: i32) -> HFONT {
             DeleteObject(f);
         }
         let face = wide(winrust_common::style::icon_face());
-        let nf = CreateFontW(-px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        let nf = CreateFontW(-px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 6, 0, face.as_ptr());
         c.set((nf, key, px));
         nf
     })

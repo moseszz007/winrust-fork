@@ -620,8 +620,11 @@ fn font_file(name: &str) -> bool {
 pub fn sans_face() -> &'static str {
     static F: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     F.get_or_init(|| unsafe {
-        // the font Windows itself uses for UI text; Segoe UI on the machines we have seen, but an accessibility or OEM
-        // setting may name another one
+        // Windows 11's own UI face first: its text is drawn with the natural (unhinted) metrics, which is what the
+        // shell looks like. Older systems fall back to the font named in the message font setting.
+        if font_file("SegUIVar.ttf") {
+            return "Segoe UI Variable Text".into();
+        }
         use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS};
         let mut n: NONCLIENTMETRICSW = std::mem::zeroed();
         n.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;

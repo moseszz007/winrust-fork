@@ -313,6 +313,10 @@ pub fn load_apps() {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() && depth < 4 {
+                // programs that only start with Windows are not Start menu apps
+                if p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Startup")) {
+                    continue;
+                }
                 walk(&p, depth + 1, out);
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();

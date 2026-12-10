@@ -50,22 +50,13 @@ fn battery_hub() -> Option<std::path::PathBuf> {
     std::env::var_os("ProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"Wireless Battery\BatteryHub.exe")).filter(|p| p.is_file())
 }
 
-/// No record for ten minutes (or no file at all): the app that writes the history is not polling.
-fn quiet() -> bool {
-    history()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .and_then(|m| m.modified().ok())
-        .and_then(|m| m.elapsed().ok())
-        .map_or(true, |d| d.as_secs() > 600)
-}
-
 /// BatteryHub is where these levels come from, and it starts with Windows. Under our shell that does not always happen
-/// (after a reboot the chips simply disappeared), so when it is not running and its history has gone quiet, start it with
-/// the desktop user's own token. Only in the first minutes after the bar starts (an app the user closed on purpose stays
-/// closed) and on a worker thread: the bar's paint never waits for a process enumeration.
+/// (after a reboot the chips simply disappeared), so when it is not running, start it with the desktop user's own token.
+/// Only in the first minutes after the bar starts: an app the user closes during the session stays closed. A worker
+/// thread: the bar's paint never waits for a process enumeration.
 pub fn ensure_running() {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    if START.get_or_init(std::time::Instant::now).elapsed().as_secs() > 180 || !quiet() {
+    if START.get_or_init(std::time::Instant::now).elapsed().as_secs() > 180 {
         return;
     }
     let t = now();

@@ -1989,6 +1989,17 @@ thread_local! {
     static PRIMARY_N: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
+/// Whether a pin names this app by its AppUserModelID: its own, or a `shell:AppsFolder\<id>` address in its arguments.
+fn pin_names_app(args: &str, aumid: &str, id: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    if !aumid.is_empty() && aumid.eq_ignore_ascii_case(id) {
+        return true;
+    }
+    args.to_lowercase().strip_prefix(r"shell:appsfolder\").is_some_and(|a| a.eq_ignore_ascii_case(id))
+}
+
 fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
@@ -2006,6 +2017,11 @@ fn refresh_buttons() {
             let mine: Vec<usize> = (0..p.len()).filter(|&i| !p[i].target.is_empty() && p[i].target == exe).collect();
             let id = unsafe { win_meta(w).0 };
             if let Some(i) = (0..p.len()).find(|&i| pwa_pin_matches(&p[i], &exe, w)) {
+                return Some(i);
+            }
+            // a pin that names the app itself (a web app/Store pin we made) wins over "same exe" pins: the MAX window
+            // runs as msedge.exe too, and the browser's pin must not swallow it
+            if let Some(i) = (0..p.len()).find(|&i| pin_names_app(&p[i].args, &p[i].aumid, &id)) {
                 return Some(i);
             }
             if mine.is_empty() {
@@ -3577,6 +3593,14 @@ unsafe fn open(path: &[u16]) {
     AllowSetForegroundWindow(u32::MAX); // ASFW_ANY
     if p.to_lowercase().ends_with(".lnk") {
         bump(&p);
+        // a web app/Store pin made from a shell:AppsFolder address: activate the app itself (focuses its running
+        // window) instead of starting a second copy through Explorer
+        let args = lnk_args(&wide(&p));
+        if let Some(id) = args.strip_prefix(r"shell:AppsFolder\").or_else(|| args.strip_prefix(r"shell:appsfolder\")) {
+            if activate_app(id) {
+                return;
+            }
+        }
     }
     if p.to_lowercase().starts_with("ms-settings:") {
         return winrust_common::settings::open(&p); // needs Explorer as shell: it is started for the time Settings is open
@@ -4823,7 +4847,19 @@ mod pin_match_tests {
 
 #[cfg(test)]
 mod pwa_tests {
-    use super::{group_key, is_app_id, is_pwa_id, profile_from_cmdline, pwa_from_cmdline};
+    use super::{group_key, is_app_id, is_pwa_id, pin_names_app, profile_from_cmdline, pwa_from_cmdline};
+
+    #[test]
+    fn app_pins_match_their_window() {
+        // the pin we make for a web app: explorer.exe + the app's shell address
+        assert!(pin_names_app(r"shell:AppsFolder\web.max.ru-b67e795e_j73y7kxtkvwvj!App", "", "web.max.ru-b67e795e_j73y7kxtkvwvj!app"));
+        // a pin that carries the app id itself
+        assert!(pin_names_app("", "vivaldi._crx_app1.1111", "vivaldi._crx_app1.1111"));
+        // another app, the browser itself, or no id at all
+        assert!(!pin_names_app(r"shell:AppsFolder\web.other-1!App", "", "web.max.ru-b67e795e_j73y7kxtkvwvj!app"));
+        assert!(!pin_names_app("", "msedge", "web.max.ru-b67e795e_j73y7kxtkvwvj!app"));
+        assert!(!pin_names_app("", "", ""));
+    }
 
     #[test]
     fn web_app_ids_are_app_specific() {

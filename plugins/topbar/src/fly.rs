@@ -122,6 +122,13 @@ static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (
 unsafe fn start_icon(path: &Vec<u16>, px: i32) -> HICON {
     START_ICONS.with_borrow_mut(|m| {
         *m.entry((path.clone(), px)).or_insert_with(|| unsafe {
+            let target = lnk_target(path);
+            if target.to_lowercase().ends_with(r"\arke.exe") {
+                let ic = item_icon(&expand_env(r"%windir%\explorer.exe"), px);
+                if !ic.is_null() {
+                    return ic;
+                }
+            }
             let shown = wstr(path);
             if shown.starts_with("shell:") || shown.to_lowercase().ends_with(".exe") {
                 let ic = item_icon(&shown, px);
@@ -310,7 +317,12 @@ pub fn load_apps() {
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
                 if !name.to_lowercase().contains("uninstall") {
-                    out.push((folder_label(&name).to_string(), wide(&p.to_string_lossy())));
+                    let mut label = folder_label(&name).to_string();
+                    // Arke is the file manager here: it is listed as "Файлы"
+                    if label.eq_ignore_ascii_case("arke") && unsafe { lnk_target(&wide(&p.to_string_lossy())) }.ends_with(r"\arke.exe") {
+                        label = t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件").to_string();
+                    }
+                    out.push((label, wide(&p.to_string_lossy())));
                 }
             }
         }
@@ -1472,6 +1484,8 @@ pub fn toggle(k: Kind) {
         let x = if vert() { side_x(w) } else { match k {
             Kind::Start => if i18n::style::start_left() || i18n::style::align_left() { sc(8) } else { (sw - w) / 2 },
             Kind::Menu => MENU_X.get().min(sw - w - sc(8)).max(sc(8)),
+            // the weather panel opens above its chip, not at the screen edge
+            Kind::Weather => (bar_x_w().0 + weather::center() - w / 2).min(sw - w - sc(8)).max(sc(8)),
             _ => sw - w - sc(8),
         } };
         let class = wide("topbar_fly");

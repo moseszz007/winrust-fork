@@ -37,6 +37,7 @@ mod audio; // playback devices for the Quick Settings panel
 mod sysicons; // the user's own small icons beside the clock
 mod recent; // recent documents for Start's "Recommended" block
 mod weather; // the weather chip between the tray and the system group
+mod arke; // the file manager: launching and upstream updates
 mod wireless; // battery chips of BatteryHub's devices
 mod thumbs;
 mod wmi;
@@ -624,6 +625,9 @@ unsafe fn tip_text(h: i32) -> String {
         },
         t if t > TAPP && t < TAPP + 100 => bar_idx().get((t - TAPP - 1) as usize).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|i| i.tip.clone()))).unwrap_or_default(),
         i if i >= 1 => {
+            if BTNS.with_borrow(|b| b.get(i as usize).map(|b| b.exe.to_lowercase().ends_with(r"\arke.exe")).unwrap_or(false)) {
+                return t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件").into();
+            }
             let (wins, lnk) = BTNS.with_borrow(|b| b.get(i as usize).map(|b| (b.wins.clone(), b.pin.and_then(|p| PINS.with_borrow(|p2| p2.get(p).map(|x| wstr_of(&x.lnk))))))).unwrap_or_default();
             let title = |w: HWND| {
                 let mut b = [0u16; 256];
@@ -1243,6 +1247,13 @@ unsafe fn lnk_target(lnk: &[u16]) -> String {
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
+    // Arke is the file manager here, and it goes by the name "Файлы" with the Windows folder icon
+    if target.to_lowercase().ends_with(r"\arke.exe") {
+        let ic = item_icon(&expand_env(r"%windir%\explorer.exe"), icon_px());
+        if !ic.is_null() {
+            return ic;
+        }
+    }
     // a pin of a Store app made by us points at the app's shell address: its icon is the app's
     let args = lnk_args(lnk);
     if let Some(app) = args.to_lowercase().strip_prefix(r"shell:appsfolder\") {
@@ -1350,6 +1361,13 @@ unsafe fn reload_icons() {
 /// get the host's icon: those keep the window's own icon.
 unsafe fn win_icon(w: HWND, id: &str) -> HICON {
     let exe = exe_of(w);
+    // Arke is the file manager here: its button uses the Windows folder icon, like the old File Explorer
+    if exe.to_lowercase().ends_with(r"\arke.exe") {
+        let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry("arke".to_string()).or_insert_with(|| item_icon(&expand_env(r"%windir%\explorer.exe"), icon_px())));
+        if !ic.is_null() {
+            return ic;
+        }
+    }
     let own = |w| {
         let i = icon_of(w);
         if i.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { i } // never a blank button (#91)
@@ -1756,9 +1774,18 @@ unsafe fn load_pins() {
     // an order the user set (Move left / right) wins; pins not in it keep the order above, after the listed ones
     let order: Vec<String> = std::fs::read_to_string(pin_order_file()).unwrap_or_default().lines().map(|l| l.to_lowercase()).collect();
     files.sort_by_key(|f| order.iter().position(|n| *n == f.file_name().unwrap_or_default().to_string_lossy().to_lowercase()).unwrap_or(usize::MAX));
-    for f in files {
-        let lnk = wide(&f.to_string_lossy());
-        let target = lnk_target(&lnk);
+    for mut f in files {
+        let mut lnk = wide(&f.to_string_lossy());
+        let mut target = lnk_target(&lnk);
+        // Arke is the file manager here: its pin is renamed to "Файлы" once, so the tooltip and menus match
+        if target.ends_with(r"\arke.exe") && !f.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Файлы.lnk")) {
+            let want = f.with_file_name("Файлы.lnk");
+            if !want.exists() && std::fs::rename(&f, &want).is_ok() {
+                f = want;
+                lnk = wide(&f.to_string_lossy());
+                target = lnk_target(&lnk);
+            }
+        }
         let target = fix_msix_pin(&lnk, &target).unwrap_or(target);
         let icon = lnk_icon(&lnk, &target);
         let args = lnk_args(&lnk);
@@ -3472,8 +3499,12 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
     let exe = wins.first().map(|&w| exe_of(w)).unwrap_or_default();
     let (lnk, picon) = pin.and_then(|p| PINS.with_borrow(|p2| p2.get(p).map(|x| (wstr_of(&x.lnk), x.icon)))).unwrap_or_default();
     let launch = if lnk.is_empty() { exe.clone() } else { lnk.clone() };
-    let stem = std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().to_string();
-    let name: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
+    let name: String = if launch.to_lowercase().ends_with(r"\arke.exe") {
+        t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件").to_string()
+    } else {
+        let stem = std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().to_string();
+        stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect()
+    };
     let sub = match (wins.len(), pin.is_some()) {
         (0, _) => t!("Закреплено · не запущено", "Pinned · not running", ja: "固定済み · 未起動", pt: "Fixado · não está em execução", zh: "已固定 · 未运行").to_string(),
         (n, true) => tf!("Закреплено · {}", "Pinned · {}", ja: "固定済み · {}", pt: "Fixado · {}", zh: "已固定 · {}", windows_ru(n)),
@@ -4512,6 +4543,7 @@ fn main() {
         load_pins();
         fly::init(GetModuleHandleW(null()));
         weather::refresh();
+        arke::check_update(false);
         thread::spawn(fly::load_apps);
         thread::spawn(winrust_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on
         thread::spawn(winrust_common::mem::auto_loop); // standby purge when memory runs short, switched on from the task manager's Speed page

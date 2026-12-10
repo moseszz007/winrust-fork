@@ -81,7 +81,7 @@ pub fn glyph(i: usize) -> &'static str {
 
 fn label_of(key: &str) -> &'static str {
     match key {
-        "explorer" => t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器"),
+        "explorer" => t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件"),
         "computer" => t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑"),
         "docs" => t!("Документы", "Documents", ja: "ドキュメント", pt: "Documentos", zh: "文档"),
         "downloads" => t!("Загрузки", "Downloads", ja: "ダウンロード", pt: "Downloads", zh: "下载"),
@@ -97,33 +97,34 @@ fn label_of(key: &str) -> &'static str {
 
 /// Arke where the installer puts it (all users, then the per-user install).
 fn arke() -> Option<PathBuf> {
-    let mut c = Vec::new();
-    if let Some(pf) = std::env::var_os("ProgramFiles") {
-        c.push(PathBuf::from(pf).join(r"Arke\arke.exe"));
-    }
-    if let Some(la) = std::env::var_os("LOCALAPPDATA") {
-        c.push(PathBuf::from(la).join(r"Programs\Arke\arke.exe"));
-    }
-    c.into_iter().find(|p| p.is_file())
+    crate::arke::exe()
 }
 
-/// Opens a folder in Arke (the user's file manager); the file manager of last resort otherwise.
+/// Starts Arke (the file manager): no folder means its Home page with drives and favorites — never the user's folder.
 unsafe fn file_manager(folder: Option<&str>) {
     AllowSetForegroundWindow(u32::MAX); // Arke runs as its own process: it may take the click's foreground right
-    if let Some(a) = arke() {
-        let mut cmd = Command::new(a);
-        match folder {
-            Some(f) => cmd.arg(f),
-            None => cmd.args(["--api", r#"{"v":1,"cmd":"run","id":"go_home"}"#]),
-        };
-        if cmd.spawn().is_ok() {
-            return;
-        }
+    if arke().is_some() {
+        crate::arke::launch(folder);
+        return;
     }
     match folder {
         Some(f) => open(&wide(f)),
         None => open(&wide(r"shell:MyComputerFolder")),
     }
+}
+
+/// The user folder of a place, for opening it in Arke.
+fn place_dir(key: &str) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
+    let sub = match key {
+        "docs" => "Documents",
+        "downloads" => "Downloads",
+        "pictures" => "Pictures",
+        "music" => "Music",
+        "videos" => "Videos",
+        _ => return None,
+    };
+    Some(home.join(sub)).filter(|p| p.is_dir())
 }
 
 /// Runs the i-th button: a system place, Windows' own settings, or a shell folder.
@@ -132,8 +133,7 @@ pub unsafe fn run(i: usize) {
     AllowSetForegroundWindow(u32::MAX); // whatever starts here may take the click's foreground right
     match key {
         "explorer" => {
-            let home = std::env::var_os("USERPROFILE").map(|h| h.to_string_lossy().to_string());
-            file_manager(home.as_deref());
+            file_manager(None); // the Home page, not C:\Users\...
             return;
         }
         "computer" => {
@@ -152,6 +152,13 @@ pub unsafe fn run(i: usize) {
             return;
         }
         _ => {}
+    }
+    // the usual folders open in Arke; shell-only places (the recycle bin) keep the shell handler
+    if let Some(dir) = place_dir(key) {
+        if arke().is_some() {
+            crate::arke::launch(Some(&dir.to_string_lossy()));
+            return;
+        }
     }
     if let Some((_, _, target)) = PLACES.iter().find(|(k, _, _)| *k == key) {
         if !target.is_empty() {

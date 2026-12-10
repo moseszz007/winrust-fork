@@ -3,7 +3,7 @@
 //! package id or install path) plus a few generic keywords decides where an app goes. Names are matched whole-word when
 //! they are short ("code" must not match "encode"), and the table is ordered: the first hit wins.
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Cat {
     Net,
     Media,
@@ -574,6 +574,11 @@ pub fn of(label: &str, path: &str) -> Cat {
     Cat::Other
 }
 
+/// The category a slug names ("media", "system", ...): how Start's category rows remember their kind in a path.
+pub fn from_slug(slug: &str) -> Option<Cat> {
+    ALL.iter().copied().find(|c| c.slug() == slug)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,5 +629,13 @@ mod tests {
         assert_eq!(cat("Qwertyuiop"), Cat::Other);
         assert_eq!(cat(""), Cat::Other);
         assert_eq!(of("", r"C:\Tools\thing.exe"), Cat::Other);
+    }
+
+    #[test]
+    fn slugs_round_trip() {
+        for c in ALL {
+            assert_eq!(from_slug(c.slug()), Some(c));
+        }
+        assert_eq!(from_slug("nope"), None);
     }
 }

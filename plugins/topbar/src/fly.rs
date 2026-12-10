@@ -39,6 +39,7 @@ enum Act {
     NoteOpen(u32), // read it in full (#339)
     NoteClear,
     App(usize), // index into the filtered list
+    StartView(u8), // Start's header switch: 0 = the A–Z list, 1 = categories
     Recent(usize), // a recent document in the Recommended block
     SysIcon(usize), // a system place in Start's footer
     SysPlus,    // the + button that adds one
@@ -236,6 +237,15 @@ fn footer_x(w: i32) -> i32 {
     w - 16 - 4 * 44 - 10 - (sysicons::count() as i32 + 1) * 38
 }
 
+/// The two view pills at the right of Start's "All apps" header: the A–Z list and the categories. 26 px tall, 168 wide.
+fn view_pills(w: i32, ly: i32) -> (RECT, RECT) {
+    let (x1, y1) = (w - 24, ly - 2);
+    let (x0, y0) = (x1 - 168, y1 - 26);
+    let list = r(x0 + 3, y0 + 3, x0 + 3 + 42, y1 - 3);
+    let cats = r(list.right + 2, y0 + 3, x1 - 3, y1 - 3);
+    (list, cats)
+}
+
 thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
     static FH: Cell<HWND> = const { Cell::new(null_mut()) };
@@ -253,6 +263,7 @@ thread_local! {
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
     static START_ICONS: RefCell<HashMap<(Vec<u16>, i32), HICON>> = RefCell::new(HashMap::new()); // the pinned tiles, by path and drawn size
     static SEL: Cell<usize> = const { Cell::new(usize::MAX) }; // Start: the row Enter opens (arrow keys move it)
+    static CATS: Cell<bool> = const { Cell::new(false) }; // Start lists categories instead of the A–Z list
     static START_H: Cell<i32> = const { Cell::new(720) }; // Start's height for this screen, set when it opens
     static CITY_EDIT: Cell<bool> = const { Cell::new(false) }; // the weather panel's city field is being typed in
     static CITY_BUF: RefCell<String> = const { RefCell::new(String::new()) };
@@ -364,7 +375,57 @@ pub fn load_apps() {
     v.iter().filter_map(|a| group_of(&wstr(&a.1)).map(str::to_string)).for_each(|g| *count.entry(g).or_default() += 1);
     v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); (folder_label(&g).to_string(), id) }));
     sort_apps(&mut v);
+    // Start's category view: a row per category. The apps themselves are grouped when the panel is drawn, so the rows keep
+    // the one order APPS has (alphabetical) and the panel can show or hide them without rebuilding the list.
+    v.extend(crate::categories::ALL.iter().map(|c| (c.title().to_string(), wide(&format!("{CAT_PREFIX}{}", c.slug())))));
+    // classify here, on this thread: the paint must not walk the name table for hundreds of apps on every open
+    {
+        let mut guard = CAT_CACHE.lock().unwrap();
+        let cache = guard.get_or_insert_with(HashMap::new);
+        for (name, path) in &v {
+            let p = wstr(path);
+            if !p.starts_with(GROUP) && !p.starts_with(CAT_PREFIX) {
+                cache.insert(path.clone(), crate::categories::of(name, &p));
+            }
+        }
+    }
     *APPS.lock().unwrap() = v;
+}
+
+fn view_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").map(|p| std::path::PathBuf::from(p).join("topbar-start-view.txt"))
+}
+
+/// The view the user last chose for Start: "categories", anything else (or no file) is the alphabetical list.
+fn saved_cats() -> bool {
+    view_file().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|s| s.trim() == "categories")
+}
+
+fn save_cats(on: bool) {
+    if let Some(p) = view_file() {
+        let _ = std::fs::write(p, if on { "categories" } else { "apps" });
+    }
+}
+
+/// Entries that belong to an app but are not apps: uninstallers of its Start folder, its documentation links and the
+/// like (some OEM tools ship Chinese uninstallers).
+fn is_noise(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["uninstall", "удалить", "удаление", "деинстал", "卸载", "(online)", "website", "documentation", "release notes", "user manual", "readme", "changelog"]
+        .iter()
+        .any(|k| n.contains(k))
+}
+
+/// The category of an app, read from the cache the loader fills; a path the panel has not seen is classified on demand.
+fn cat_of(path: &[u16], name: &str) -> crate::categories::Cat {
+    let mut guard = CAT_CACHE.lock().unwrap();
+    let cache = guard.get_or_insert_with(HashMap::new);
+    if let Some(c) = cache.get(path) {
+        return *c;
+    }
+    let c = crate::categories::of(name, &wstr(path));
+    cache.insert(path.to_vec(), c);
+    c
 }
 
 /// Every Start app with its category, one "category<TAB>name<TAB>address" per line: `--classify` writes this out to check
@@ -373,10 +434,13 @@ pub fn classify_report() -> String {
     let apps = APPS.lock().unwrap();
     let mut rows: Vec<(String, String, String)> = apps
         .iter()
-        .map(|(name, path)| {
+        .filter_map(|(name, path)| {
             let path = wstr(path);
-            let cat = crate::categories::of(name, &path);
-            (cat.slug().to_string(), name.clone(), path)
+            // the panel's own rows (folders, categories) are not apps
+            (!path.starts_with(GROUP) && !path.starts_with(CAT_PREFIX)).then(|| {
+                let cat = crate::categories::of(name, &path);
+                (cat.slug().to_string(), name.clone(), path)
+            })
         })
         .collect();
     rows.sort_by(|a, b| (a.0.as_str(), a.1.to_lowercase()).cmp(&(b.0.as_str(), b.1.to_lowercase())));
@@ -385,6 +449,9 @@ pub fn classify_report() -> String {
 
 const GROUP: &str = "group:";
 static OPEN_GROUP: Mutex<String> = Mutex::new(String::new());
+const CAT_PREFIX: &str = "cat:";
+static OPEN_CAT: Mutex<Option<crate::categories::Cat>> = Mutex::new(None); // the category expanded in Start
+static CAT_CACHE: Mutex<Option<HashMap<Vec<u16>, crate::categories::Cat>>> = Mutex::new(None); // path → category
 
 /// Sorts like Explorer: locale-aware and with numbers in their natural order, so Russian folder names sit between the
 /// Latin ones instead of after them.
@@ -430,7 +497,7 @@ fn grouped(paths: &[String], first: Vec<usize>, open: &str) -> Vec<usize> {
     let pinned = v.len();
     // apps first, in alphabetical order; folders are a section of their own at the end instead of being mixed into the list
     for i in 0..paths.len() {
-        if v[..pinned].contains(&i) || paths[i].starts_with(GROUP) || group_of(&paths[i]).is_some_and(has_row) {
+        if v[..pinned].contains(&i) || paths[i].starts_with(GROUP) || paths[i].starts_with(CAT_PREFIX) || group_of(&paths[i]).is_some_and(has_row) {
             continue;
         }
         v.push(i);
@@ -447,6 +514,46 @@ fn grouped(paths: &[String], first: Vec<usize>, open: &str) -> Vec<usize> {
         }
     }
     v
+}
+
+/// The category view: only the categories that have something in them, each followed by its apps while it is expanded.
+/// Pinned apps stay in the pinned grid, uninstallers stay out, folders are ignored (their apps are classified one by one).
+fn categories_list(apps: &[(String, Vec<u16>)], first: Vec<usize>) -> Vec<usize> {
+    use crate::categories::{Cat, ALL};
+    let open = *OPEN_CAT.lock().unwrap();
+    let mut by: HashMap<Cat, Vec<usize>> = HashMap::new();
+    for (i, (name, path)) in apps.iter().enumerate() {
+        let p = wstr(path);
+        if first.contains(&i) || p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || is_noise(name) {
+            continue;
+        }
+        by.entry(cat_of(path, name)).or_default().push(i);
+    }
+    let mut v = first;
+    for cat in ALL {
+        let Some(ci) = apps.iter().position(|a| wstr(&a.1) == format!("{CAT_PREFIX}{}", cat.slug())) else { continue };
+        let Some(members) = by.remove(&cat) else { continue };
+        if members.is_empty() {
+            continue;
+        }
+        v.push(ci);
+        if open == Some(cat) {
+            v.extend(members);
+        }
+    }
+    v
+}
+
+/// Keeps the list's scroll offset inside the new number of rows: unfolding or folding a section, or switching the view,
+/// can leave it past the end (the panel would look empty).
+fn clamp_scroll() {
+    let f = filtered();
+    let (sw, sh) = size(Kind::Start);
+    let StartLayout { pins, rows, .. } = start_layout(&f, sw, sh);
+    let max = f.len().saturating_sub(pins).saturating_sub(rows as usize);
+    if SCROLL.get() > max {
+        SCROLL.set(max);
+    }
 }
 
 /// (display name, app id) of everything in the shell's Apps folder (what the Windows Start menu lists).
@@ -646,6 +753,9 @@ fn filtered() -> Vec<usize> {
                 })
             })
             .collect();
+        if CATS.get() {
+            return categories_list(&apps, v);
+        }
         let paths: Vec<String> = apps.iter().map(|a| wstr(&a.1)).collect();
         return grouped(&paths, v, &OPEN_GROUP.lock().unwrap());
     }
@@ -670,7 +780,10 @@ fn filtered() -> Vec<usize> {
     let mut v: Vec<(u8, u32, usize)> = apps
         .iter()
         .enumerate()
-        .filter(|(_, a)| !wstr(&a.1).starts_with(GROUP))
+        .filter(|(_, a)| {
+            let p = wstr(&a.1);
+            !p.starts_with(GROUP) && !p.starts_with(CAT_PREFIX)
+        })
         .filter_map(|(i, a)| {
             let path = wstr(&a.1);
             let n = a.0.to_lowercase();
@@ -1198,6 +1311,11 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 let j = pins + s + i as usize;
                 (j < f.len()).then(|| (r(12, ly + 40 * i, w - 12, ly + 40 * (i + 1)), Act::App(j)))
             }));
+            if QUERY.with_borrow(|q| q.is_empty()) {
+                let (list, cats) = view_pills(w, ly);
+                v.push((list, Act::StartView(0)));
+                v.push((cats, Act::StartView(1)));
+            }
             if crate::opt(crate::Opt::NoStore) == 0 {
                 v.push((r(w - 96, 24, w - 64, 52), Act::Store)); // the bag, right of the search field
             }
@@ -1488,6 +1606,8 @@ pub fn toggle(k: Kind) {
             Kind::Batteries => crate::wireless::forget(),
             Kind::Weather => CITY_EDIT.set(false),
             Kind::Start => {
+                CATS.set(saved_cats()); // the view the user left Start in
+                *OPEN_CAT.lock().unwrap() = None;
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 std::thread::spawn(load_apps); // apps installed since the last open show up (the panel repaints every second)
             }
@@ -1569,8 +1689,18 @@ unsafe fn launch(i: usize) -> bool {
     if let Some(g) = wstr(&app.1).strip_prefix(GROUP) {
         let mut open = OPEN_GROUP.lock().unwrap();
         *open = if *open == g { String::new() } else { g.to_string() };
+        drop(open);
+        clamp_scroll();
         InvalidateRect(FH.get(), null(), 0);
         return false; // the panel stays
+    }
+    if let Some(cat) = wstr(&app.1).strip_prefix(CAT_PREFIX).and_then(crate::categories::from_slug) {
+        let mut open = OPEN_CAT.lock().unwrap();
+        *open = if *open == Some(cat) { None } else { Some(cat) };
+        drop(open);
+        clamp_scroll();
+        InvalidateRect(FH.get(), null(), 0);
+        return false; // the panel stays: the apps unfold under the category
     }
     if wstr(&app.1).starts_with("shell:") {
         bump_name(&app.0); // open() counts only .lnk files
@@ -1584,7 +1714,7 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     let Some(lnk) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.1.clone())) else { return };
     let m = CreatePopupMenu();
     let path = wstr(&lnk);
-    if path.starts_with(GROUP) {
+    if path.starts_with(GROUP) || path.starts_with(CAT_PREFIX) {
         DestroyMenu(m);
         return;
     }
@@ -1797,6 +1927,18 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                     close();
                 }
                 _ => {}
+            }
+        }
+        Act::StartView(mode) => {
+            let on = mode == 1;
+            if CATS.get() != on {
+                CATS.set(on);
+                save_cats(on);
+                *OPEN_CAT.lock().unwrap() = None;
+                OPEN_GROUP.lock().unwrap().clear();
+                SEL.set(usize::MAX);
+                SCROLL.set(0);
+                InvalidateRect(FH.get(), null(), 0);
             }
         }
         Act::App(i) => {
@@ -2587,8 +2729,23 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     text(dc, t!("Рекомендуем", "Recommended", ja: "おすすめ", pt: "Recomendados", zh: "推荐"), r(24, rec_y, w - 24, rec_y + 22), pal().text, DT_LEFT);
                 }
                 text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
+                // the view switch, right in the header: the A–Z list or the categories
+                let (list, cats) = view_pills(w, ly);
+                fill(dc, r(list.left - 3, list.top - 3, cats.right + 3, cats.bottom + 3), mix(card, pal().text, 0.05), sc(10));
+                let labels = [t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z"), t!("Категории", "Categories", ja: "カテゴリ", pt: "Categorias", zh: "分类")];
+                for (i, rr) in [list, cats].into_iter().enumerate() {
+                    let active = (i == 1) == CATS.get();
+                    if active {
+                        fill(dc, rr, mix(pal().bg, pal().accent, 0.22), sc(8));
+                    } else {
+                        g(Act::StartView(i as u8), rr, pal().bg, pal().hover, sc(8));
+                    }
+                    SelectObject(dc, f_small);
+                    text(dc, labels[i], rr, if active { pal().accent } else { pal().dim }, DT_CENTER);
+                }
                 SelectObject(dc, f_txt);
             }
+            let in_cats = q_empty && CATS.get();
             if f.is_empty() {
                 if q.is_empty() {
                     text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有"), r(24, ly, w - 24, ly + 30), pal().text, DT_LEFT);
@@ -2600,6 +2757,21 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let rs = rects(k);
             let apps = APPS.lock().unwrap();
+            // the per-category counts, once per paint: the rows and the unfolded apps must agree on what belongs where
+            let cat_counts: HashMap<crate::categories::Cat, usize> = if in_cats {
+                let pins: Vec<Vec<u16>> = PINNED.lock().unwrap().iter().map(|p| wide(p)).collect();
+                let mut m: HashMap<crate::categories::Cat, usize> = HashMap::new();
+                for (name, path) in apps.iter() {
+                    let p = wstr(path);
+                    if p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || is_noise(name) || pins.contains(path) {
+                        continue;
+                    }
+                    *m.entry(cat_of(path, name)).or_insert(0) += 1;
+                }
+                m
+            } else {
+                HashMap::new()
+            };
             let icon_of_path = |p: &Vec<u16>| ICONS.with_borrow_mut(|m| *m.entry(p.clone()).or_insert_with(|| { let t = lnk_target(p); unsafe { lnk_icon(p, &t) } }));
             let letter = |idx: usize| f.get(idx).and_then(|&ai| apps.get(ai)).and_then(|a| a.0.chars().next()).map(|c| c.to_uppercase().next().unwrap_or(c));
             for (rc, a) in &rs {
@@ -2633,7 +2805,33 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         }
                         let path = wstr(&app.1);
                         let folder = path.strip_prefix(GROUP);
-                        if folder.is_none() && q_empty {
+                        // A category row: a tinted tile with the category's glyph, its name and how many apps it holds, and
+                        // a chevron that unfolds them right below. Nothing else in the list looks like this.
+                        if let Some(cat) = path.strip_prefix(CAT_PREFIX).and_then(crate::categories::from_slug) {
+                            let opened = *OPEN_CAT.lock().unwrap() == Some(cat);
+                            let cnt = cat_counts.get(&cat).copied().unwrap_or(0);
+                            let tile = RECT { left: rc.left + sc(10), top: rc.top + sc(7), right: rc.left + sc(10) + sc(26), bottom: rc.top + sc(7) + sc(26) };
+                            fill(dc, tile, mix(pal().bg, pal().accent, if row_sel { 0.26 } else { 0.15 }), sc(8));
+                            SelectObject(dc, f_glyph);
+                            text(dc, cat.glyph(), tile, pal().accent, DT_CENTER);
+                            SelectObject(dc, f_txt);
+                            text(dc, &app.0, RECT { left: rc.left + sc(46), right: rc.right - sc(96), ..*rc }, pal().text, DT_LEFT);
+                            SelectObject(dc, f_small);
+                            text(dc, &tf!("{} прил.", "{} apps", ja: "{} 個", pt: "{} apps", zh: "{} 个", cnt), RECT { left: rc.right - sc(90), right: rc.right - sc(34), ..*rc }, pal().dim, DT_RIGHT);
+                            SelectObject(dc, f_glyph);
+                            text(dc, if opened { "\u{E70E}" } else { "\u{E70D}" }, RECT { left: rc.right - sc(34), right: rc.right - sc(12), ..*rc }, if opened { pal().accent } else { pal().dim }, DT_CENTER);
+                            SelectObject(dc, f_txt);
+                            if sel {
+                                fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
+                            }
+                            continue;
+                        }
+                        // an app under an unfolded category: a hairline guide from the category's tile, a slightly smaller
+                        // icon and a deeper indent, so the nesting reads at a glance
+                        if in_cats {
+                            fill(dc, RECT { left: rc.left + sc(22), top: rc.top, right: rc.left + sc(23), bottom: rc.bottom }, mix(pal().bg, pal().accent, 0.18), 0);
+                        }
+                        if folder.is_none() && q_empty && !in_cats {
                             // an alphabetical rail: the letter once, a hairline above each new letter
                             let new_letter = letter(i) != if i > pins { letter(i - 1) } else { None };
                             if new_letter {
@@ -2647,13 +2845,20 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         } else if folder.is_some() {
                             fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.09), 0);
                         }
-                        let (ix, tx) = if q_empty { (rc.left + sc(44), rc.left + sc(84)) } else { (rc.left + sc(13), rc.left + sc(52)) };
+                        let (ix, tx) = if in_cats {
+                            (rc.left + sc(30), rc.left + sc(62))
+                        } else if q_empty {
+                            (rc.left + sc(44), rc.left + sc(84))
+                        } else {
+                            (rc.left + sc(13), rc.left + sc(52))
+                        };
                         if folder.is_some() {
                             SelectObject(dc, f_glyph);
                             text(dc, if folder == Some(OPEN_GROUP.lock().unwrap().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, RECT { left: ix, right: ix + sc(28), ..*rc }, pal().accent, DT_CENTER);
                             SelectObject(dc, f_txt);
                         } else if !ic.is_null() {
-                            DrawIconEx(dc, ix, (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL);
+                            let sz = if in_cats { sc(20) } else { icon_px() };
+                            DrawIconEx(dc, ix, (rc.top + rc.bottom - sz) / 2, ic, sz, sz, 0, null_mut(), DI_NORMAL);
                         }
                         if sel {
                             fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
@@ -2666,7 +2871,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         } else if let Some(g) = folder {
                             let n = apps.iter().filter(|x| group_of(&wstr(&x.1)) == Some(g)).count();
                             tf!("{} прил.", "{} apps", ja: "{} 個", pt: "{} apps", zh: "{} 个", n)
-                        } else if store {
+                        } else if store && !in_cats {
                             t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用").to_string()
                         } else {
                             String::new()
@@ -3030,6 +3235,31 @@ mod group_tests {
         assert_eq!(super::grouped(&paths, vec![], ""), [3, 4, 0]); // apps first, folders are a section at the end
         assert_eq!(super::grouped(&paths, vec![], "Git"), [3, 4, 0, 1, 2]); // an opened folder lists its apps under it
         assert_eq!(super::grouped(&paths, vec![3], ""), [3, 4, 0]); // the pin stays first
+    }
+}
+
+#[cfg(test)]
+mod category_view_tests {
+    #[test]
+    fn uninstallers_docs_and_websites_stay_out_of_the_categories() {
+        assert!(super::is_noise("Удалить qBittorrent"));
+        assert!(super::is_noise("Удаление"));
+        assert!(super::is_noise("VideoLAN Website"));
+        assert!(super::is_noise("Configuration reference (online)"));
+        assert!(super::is_noise("卸载PhoenixSuit"));
+        assert!(!super::is_noise("AIMP"));
+        assert!(!super::is_noise("Начало работы"));
+        assert!(!super::is_noise("Удалённое подключение")); // a remote desktop app, not an uninstaller
+    }
+
+    #[test]
+    fn the_view_pills_do_not_overlap() {
+        let (list, cats) = super::view_pills(640, 366);
+        assert!(list.right < cats.left);
+        assert_eq!(list.top, cats.top);
+        assert_eq!(list.bottom, cats.bottom);
+        assert!(cats.right < 640 - 20);
+        assert!(list.left > 400);
     }
 }
 

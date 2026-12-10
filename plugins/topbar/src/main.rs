@@ -1658,9 +1658,16 @@ fn group_key(exe: &str, aumid: &str) -> String {
 }
 
 /// Writes one line about a window's app id and icon when %ProgramData%\WinRust\pwa-debug.txt exists (no file, no work).
+/// Each window is logged once per run, so a long session does not fill the file.
 unsafe fn pwa_log(h: HWND, id: &str, source: &str) {
     let flag = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join(r"WinRust\pwa-debug.txt");
     if !flag.is_file() {
+        return;
+    }
+    thread_local! {
+        static LOGGED: std::cell::RefCell<std::collections::HashSet<(usize, String)>> = std::cell::RefCell::new(std::collections::HashSet::new());
+    }
+    if !LOGGED.with(|s| s.borrow_mut().insert((h as usize, id.to_string()))) {
         return;
     }
     let mut pid = 0u32;

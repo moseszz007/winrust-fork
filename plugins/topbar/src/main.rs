@@ -3575,12 +3575,21 @@ unsafe fn msix_app_id(lnk: &str) -> Option<String> {
     fly::apps_folder().into_iter().map(|a| a.1).find(|id| id.to_lowercase().starts_with(&prefix))
 }
 
-/// Starts a Store app by its app id. false = it did not start (the caller falls back to explorer).
+/// Starts a Store app by its app id; a running one comes to the front. The bar runs with admin rights (see the launcher),
+/// and a UWP app activated from an elevated process is started but immediately suspended: its window stays cloaked and
+/// never appears, so the pin looked dead. Explorer hands the address to the shell, which starts the app with the desktop
+/// user's normal token. false = it did not start (the caller falls back to its own target).
 unsafe fn activate_app(aumid: &str) -> bool {
+    // the shell's own route: works for every app kind (Store, web app) and focuses a running window instead of a copy
+    let by_shell = || Command::new("explorer.exe").arg(format!(r"shell:AppsFolder\{aumid}")).spawn().is_ok();
+    if winrust_common::proc::elevated() && by_shell() {
+        return true;
+    }
     use windows::Win32::UI::Shell::{ACTIVATEOPTIONS, ApplicationActivationManager, IApplicationActivationManager};
-    CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
+    let activated = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
         .and_then(|m| m.ActivateApplication(PCWSTR(wide(aumid).as_ptr()), PCWSTR::null(), ACTIVATEOPTIONS(0)))
-        .is_ok()
+        .is_ok();
+    activated || by_shell()
 }
 
 /// Opens a file, shortcut, URI or program with the desktop user's normal token: the bar itself may run elevated (see the
@@ -3605,8 +3614,9 @@ unsafe fn open(path: &[u16]) {
     if p.to_lowercase().starts_with("ms-settings:") {
         return winrust_common::settings::open(&p); // needs Explorer as shell: it is started for the time Settings is open
     }
-    // Store (MSIX) apps: by app id through the activation manager. A path into the protected package folder ("no app
-    // associated") and shell:AppsFolder via explorer ("class not registered" when Explorer is not the shell) both fail.
+    // Store (MSIX) apps: by app id (activate_app starts them with the user's own token through Explorer). A path into the
+    // protected package folder ("no app associated") and shell:AppsFolder straight from here ("class not registered" when
+    // Explorer is not the shell) both fail.
     let aumid = if p.to_lowercase().starts_with(r"shell:appsfolder\") { Some(p[r"shell:appsfolder\".len()..].to_string()) } else { msix_app_id(&p) };
     if aumid.is_some_and(|id| activate_app(&id)) {
         return;

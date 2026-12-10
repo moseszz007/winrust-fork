@@ -1380,6 +1380,14 @@ unsafe fn win_icon(w: HWND, id: &str) -> HICON {
             let key = format!("pwaicon:{id}");
             let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(key).or_insert_with(|| pwa_icon(&id, icon_px())));
             if !ic.is_null() {
+                pwa_log(w, &id, "icon: shortcut .ico");
+                return ic;
+            }
+            // an older shortcut without an AppUserModelID: match it by the name in the window title
+            let key = format!("pwatitle:{id}");
+            let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(key).or_insert_with(|| pwa_icon_by_title(&window_title(w), &exe, icon_px())));
+            if !ic.is_null() {
+                pwa_log(w, &id, "icon: shortcut .ico by title");
                 return ic;
             }
         }
@@ -1387,12 +1395,14 @@ unsafe fn win_icon(w: HWND, id: &str) -> HICON {
         let shell = id.strip_prefix("pwa:").map_or_else(|| format!(r"shell:AppsFolder\{id}"), |app| format!(r"shell:AppsFolder\{app}"));
         let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(key).or_insert_with(|| item_icon(&shell, icon_px())));
         if !ic.is_null() {
+            pwa_log(w, &id, "icon: shell AppsFolder");
             return ic;
         }
         // a PWA or another app whose shell item has no icon: the window itself carries the right one
         if !is_host(&exe) {
             let wi = icon_of(w);
             if !wi.is_null() {
+                pwa_log(w, &id, "icon: window");
                 return wi;
             }
         }
@@ -1402,6 +1412,7 @@ unsafe fn win_icon(w: HWND, id: &str) -> HICON {
         if exe.ends_with("applicationframehost.exe") {
             let ic = store_icon(w);
             if !ic.is_null() {
+                pwa_log(w, &id, "icon: store app id");
                 return ic;
             }
         }
@@ -1411,7 +1422,12 @@ unsafe fn win_icon(w: HWND, id: &str) -> HICON {
         let ic = msix_exe_icon(&exe);
         if ic.is_null() { item_icon(&exe, icon_px()) } else { ic }
     }));
-    if ic.is_null() { own(w) } else { ic }
+    if ic.is_null() {
+        own(w)
+    } else {
+        pwa_log(w, &id, "icon: exe");
+        ic
+    }
 }
 
 fn is_host(exe: &str) -> bool {
@@ -1590,6 +1606,19 @@ unsafe fn win_aumid(h: HWND) -> String {
     use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, &mut pid);
+    // Some Chromium builds name the web app only on the process command line (and put nothing on the window): reading it
+    // keeps such a window apart from the browser. Different browser profiles are separated the same way.
+    if let Some(cl) = winrust_common::proc::cmdline(pid) {
+        if let Some(id) = pwa_from_cmdline(&cl) {
+            pwa_log(h, &id, "AUMID from the process command line");
+            return id;
+        }
+        if let Some(profile) = profile_from_cmdline(&cl) {
+            let id = format!("profile:{profile}");
+            pwa_log(h, &id, "AUMID from the browser profile");
+            return id;
+        }
+    }
     let p = OpenProcess(windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
     if p.is_null() {
         return String::new();
@@ -1601,6 +1630,49 @@ unsafe fn win_aumid(h: HWND) -> String {
     if ok { wstr_of(&buf).to_lowercase() } else { String::new() }
 }
 
+/// A web app named on a Chromium command line: `--app-id=<id>` (an installed app) or `--app=<url>` (app mode). The
+/// result is the same "pwa:<id>" form the relaunch command produces.
+fn pwa_from_cmdline(cmd: &str) -> Option<String> {
+    let value = |flag: &str| -> Option<&str> {
+        let rest = cmd.split(flag).nth(1)?;
+        let v = rest.split(|c: char| c == ' ' || c == '"').next().unwrap_or("");
+        (!v.is_empty()).then_some(v)
+    };
+    value("--app-id=").or_else(|| value("--app=")).map(|v| format!("pwa:{}", v.to_lowercase()))
+}
+
+/// The browser profile on a command line (`--profile-directory=Default`), used to keep windows of two profiles apart.
+fn profile_from_cmdline(cmd: &str) -> Option<String> {
+    let rest = cmd.split("--profile-directory=").nth(1)?;
+    let v = if let Some(r) = rest.strip_prefix('"') {
+        r.split('"').next().unwrap_or("")
+    } else {
+        rest.split(' ').next().unwrap_or("")
+    };
+    (!v.is_empty()).then(|| v.to_lowercase())
+}
+
+/// What groups two windows on one button: the exe and, when the window names a specific app, its app id.
+fn group_key(exe: &str, aumid: &str) -> String {
+    if aumid.is_empty() { exe.to_string() } else { format!("{exe}|{aumid}") }
+}
+
+/// Writes one line about a window's app id and icon when %ProgramData%\WinRust\pwa-debug.txt exists (no file, no work).
+unsafe fn pwa_log(h: HWND, id: &str, source: &str) {
+    let flag = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join(r"WinRust\pwa-debug.txt");
+    if !flag.is_file() {
+        return;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    let dir = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join("WinRust");
+    let _ = std::fs::create_dir_all(&dir);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("pwa-debug.log")) {
+        let _ = writeln!(f, "{} hwnd={:x} pid={} aumid={} source={}", now_ms() / 1000, h as usize, pid, id, source);
+    }
+}
+
 /// A Chromium web app's AppUserModelID ("Vivaldi._crx_<hash>...", or "pwa:<id>" read from a relaunch command).
 fn is_pwa_id(id: &str) -> bool {
     id.starts_with("pwa:") || id.contains("_crx_")
@@ -1609,7 +1681,7 @@ fn is_pwa_id(id: &str) -> bool {
 /// An AppUserModelID that names one specific app (an installed web app, an MSIX package, a Chromium web app) rather
 /// than the plain id a browser or an exe puts on all of its windows ("vivaldi", "msedge").
 fn is_app_id(id: &str) -> bool {
-    is_pwa_id(id) || id.contains('!') || id.ends_with("!app")
+    is_pwa_id(id) || id.starts_with("profile:") || id.contains('!') || id.ends_with("!app")
 }
 
 /// The icon a Start-menu shortcut points at (its IconLocation), without the index: a web app's shortcut names the
@@ -1658,6 +1730,59 @@ unsafe fn pwa_icon(id: &str, px: i32) -> HICON {
             if lnk_aumid(&l).eq_ignore_ascii_case(id) {
                 found = Some(p);
             }
+        }
+    }
+    let Some(lnk) = found else { return null_mut() };
+    let Some(icon) = lnk_icon_file(&wide(&lnk.to_string_lossy())) else { return null_mut() };
+    item_icon(&icon, px)
+}
+
+/// The icon of a web app whose shortcut carries no AppUserModelID: the Start-menu shortcut whose name appears in the
+/// window title and that points at the same browser. Only used when the app id lookup found nothing.
+unsafe fn pwa_icon_by_title(title: &str, exe: &str, px: i32) -> HICON {
+    let title = title.to_lowercase();
+    if title.is_empty() {
+        return null_mut();
+    }
+    let want = exe.rsplit_once('\\').map(|(d, _)| d.to_lowercase()).unwrap_or_default();
+    let mut dirs = Vec::new();
+    for env in ["APPDATA", "ProgramData"] {
+        if let Some(p) = std::env::var_os(env) {
+            dirs.push(PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+    }
+    let mut stack = dirs;
+    let mut seen = 0;
+    let mut found = None;
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                continue;
+            }
+            seen += 1;
+            if seen > 600 || found.is_some() {
+                continue;
+            }
+            let l = wide(&p.to_string_lossy());
+            if !lnk_args(&l).to_lowercase().contains("--app-id=") {
+                continue;
+            }
+            let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()) else { continue };
+            if stem.is_empty() || !title.contains(&stem) {
+                continue;
+            }
+            let t = lnk_target(&l);
+            let dir = t.rsplit_once('\\').map(|(d, _)| d.to_lowercase()).unwrap_or_default();
+            if !want.is_empty() && dir != want {
+                continue;
+            }
+            found = Some(p);
         }
     }
     let Some(lnk) = found else { return null_mut() };
@@ -1881,7 +2006,7 @@ fn refresh_buttons() {
             // windows of one app share a button (a click then offers the list); generic hosts (Store apps, java...) stay apart (#90)
             // the window's own AppUserModelID is part of the key: a web app installed from Brave runs as brave.exe too (#118, #117)
             let exe = unsafe { exe_of(w) };
-            let key = format!("{exe}|{}", unsafe { win_meta(w).0 });
+            let key = group_key(&exe, &unsafe { win_meta(w).0 });
             let same = (!exe.is_empty() && !is_host(&exe)).then(|| keys.iter().position(|k| *k == key)).flatten();
             match same {
                 Some(i) => btns[i].wins.push(w),
@@ -4652,6 +4777,51 @@ mod pin_match_tests {
         assert!(!pin_of_other_exe(up, "--processStart Slack.exe", "", app, ""));
         assert!(!pin_of_other_exe(r"c:\x\launcher.exe", "", "", app, ""));
         assert!(!pin_of_other_exe("", "", "", app, ""));
+    }
+}
+
+#[cfg(test)]
+mod pwa_tests {
+    use super::{group_key, is_app_id, is_pwa_id, profile_from_cmdline, pwa_from_cmdline};
+
+    #[test]
+    fn web_app_ids_are_app_specific() {
+        assert!(is_pwa_id("vivaldi._crx_omghhhbifmofgnh.8060b2"));
+        assert!(is_pwa_id("pwa:omghhjglnillneipcgleaphbifmofgnh"));
+        assert!(is_app_id("vivaldi._crx_omghhhbifmofgnh.8060b2"));
+        assert!(is_app_id("web.max.ru-b67e795e_j73y7kxtkvwvj!app"));
+        assert!(is_app_id("profile:default"));
+        assert!(!is_app_id("vivaldi"));
+        assert!(!is_app_id("msedge"));
+    }
+
+    #[test]
+    fn group_keys_keep_web_apps_apart() {
+        let browser = "vivaldi.exe";
+        // two installed web apps of one browser are two buttons
+        assert_ne!(group_key(browser, "vivaldi._crx_app1.1111"), group_key(browser, "vivaldi._crx_app2.2222"));
+        // a web app is not the browser's own window
+        assert_ne!(group_key(browser, "vivaldi._crx_app1.1111"), group_key(browser, "vivaldi"));
+        // two windows of the same app share a button
+        assert_eq!(group_key(browser, "vivaldi._crx_app1.1111"), group_key(browser, "vivaldi._crx_app1.1111"));
+        // windows with no app id fall back to the exe
+        assert_eq!(group_key("notepad.exe", ""), "notepad.exe");
+    }
+
+    #[test]
+    fn command_line_names_the_web_app() {
+        let chrome = r#""C:\Program Files\Vivaldi\vivaldi.exe" --profile-directory=Default --app-id=omghhjglnillneipcgleaphbifmofgnh"#;
+        assert_eq!(pwa_from_cmdline(chrome).as_deref(), Some("pwa:omghhjglnillneipcgleaphbifmofgnh"));
+        assert_eq!(pwa_from_cmdline(r#"msedge.exe --app=https://example.test/x"#).as_deref(), Some("pwa:https://example.test/x"));
+        assert_eq!(pwa_from_cmdline(r#"vivaldi.exe --profile-directory=Work"#), None);
+        assert_eq!(pwa_from_cmdline(r#"vivaldi.exe"#), None);
+    }
+
+    #[test]
+    fn command_line_names_the_profile() {
+        assert_eq!(profile_from_cmdline(r#""vivaldi.exe" --profile-directory=Default"#).as_deref(), Some("default"));
+        assert_eq!(profile_from_cmdline(r#"vivaldi.exe --profile-directory="Work Profile""#).as_deref(), Some("work profile"));
+        assert_eq!(profile_from_cmdline("vivaldi.exe"), None);
     }
 }
 

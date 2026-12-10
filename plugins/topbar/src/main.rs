@@ -1919,8 +1919,22 @@ unsafe fn load_pins() {
             }
         }
         let target = fix_msix_pin(&lnk, &target).unwrap_or(target);
-        let icon = lnk_icon(&lnk, &target);
         let args = lnk_args(&lnk);
+        // a pin our older "pin this window" action made from a browser's background process: it can only start the
+        // browser without a window, so it showed up as a second, dead icon next to the web app it was meant to pin
+        let args_l = args.to_lowercase();
+        if args_l.contains("--no-startup-window") && ["msedge.exe", "chrome.exe", "vivaldi.exe", "brave.exe"].iter().any(|e| target.ends_with(e)) {
+            let key = pin_key(&lnk);
+            if !key.0.is_empty() {
+                let mut t = std::fs::read_to_string(unpinned_file()).unwrap_or_default();
+                t.push_str(&key_line(&key));
+                t.push('\n');
+                let _ = std::fs::create_dir_all(appdata_file("topbar-taskband"));
+                let _ = std::fs::write(unpinned_file(), t);
+            }
+            continue;
+        }
+        let icon = lnk_icon(&lnk, &target);
         let aumid = lnk_aumid(&lnk).to_lowercase();
         PINS.with_borrow_mut(|p| p.push(Pin { lnk, target, args, aumid, icon }));
     }
@@ -3693,7 +3707,15 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
                 // by path, not by the index seen when the menu opened: PINS may have changed meanwhile
                 match PINS.with_borrow(|p| p.iter().position(|x| !lnk.is_empty() && wstr_of(&x.lnk) == lnk)) {
                     Some(p) => unpin(p),
-                    None if lnk.is_empty() => pin_exe(&exe, &proc_args(first_pid)),
+                    None if lnk.is_empty() => {
+                        // a web app (PWA) or a Store app: pin the app itself, not the browser process behind its window
+                        let id = wins.first().map(|&w| win_aumid(w)).unwrap_or_default();
+                        if is_app_id(&id) {
+                            pin_exe(&format!(r"shell:AppsFolder\{id}"), "");
+                        } else {
+                            pin_exe(&exe, &proc_args(first_pid));
+                        }
+                    }
                     None => {}
                 }
                 refresh_buttons(); // the buttons hold indices into PINS: a stale one would index past the end on the next paint
@@ -3880,8 +3902,20 @@ unsafe fn pin_exe(path: &str, args: &str) {
     if exe.is_empty() || PINS.with_borrow(|p| p.iter().any(|p| p.target == exe && p.args == args)) {
         return;
     }
-    let stem = std::path::Path::new(if is_lnk { path } else { exe }).file_stem().unwrap_or_default().to_string_lossy().to_string();
-    let name: String = stem.chars().enumerate().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect();
+    let shell = path.to_lowercase().starts_with("shell:");
+    // the file is named by the app, not by the starter exe: pinning a Store or web app used to leave "Explorer.lnk"
+    let name: String = if shell {
+        let id = path.split_once(r"shell:AppsFolder\").map_or(path, |(_, id)| id);
+        let label = fly::apps_folder()
+            .into_iter()
+            .find(|(_, i)| i.eq_ignore_ascii_case(id))
+            .map(|(n, _)| n)
+            .unwrap_or_else(|| id.split(['!', '-']).next().unwrap_or("App").to_string());
+        label.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { ' ' } else { c }).collect::<String>().trim().to_string()
+    } else {
+        let stem = std::path::Path::new(if is_lnk { path } else { exe }).file_stem().unwrap_or_default().to_string_lossy().to_string();
+        stem.chars().enumerate().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect()
+    };
     let _ = std::fs::create_dir_all(pin_dir());
     // a free name: two pins of one exe with different arguments (two browser profiles) must not overwrite each other
     let Some(file) = (1..).map(|n| pin_dir().join(if n == 1 { format!("{name}.lnk") } else { format!("{name} ({n}).lnk") })).find(|p| !p.exists()) else { return };

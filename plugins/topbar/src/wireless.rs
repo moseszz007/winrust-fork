@@ -34,6 +34,8 @@ static HEADSET: Mutex<Option<(u64, String)>> = Mutex::new(None);
 static TYPES: Mutex<Vec<(String, Kind, String)>> = Mutex::new(Vec::new()); // id → kind and model name
 static META: Mutex<Option<(u64, HashMap<String, (Kind, String)>)>> = Mutex::new(None); // id → kind, name from BatteryHub
 static META_BUSY: AtomicBool = AtomicBool::new(false);
+static WAKE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WAKE_BUSY: AtomicBool = AtomicBool::new(false);
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -41,6 +43,44 @@ fn now() -> u64 {
 
 fn history() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join(r"WirelessBattery\battery_history.tsv"))
+}
+
+/// BatteryHub's exe, where its installer puts it.
+fn battery_hub() -> Option<std::path::PathBuf> {
+    std::env::var_os("ProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"Wireless Battery\BatteryHub.exe")).filter(|p| p.is_file())
+}
+
+/// No record for ten minutes (or no file at all): the app that writes the history is not polling.
+fn quiet() -> bool {
+    history()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok())
+        .and_then(|m| m.elapsed().ok())
+        .map_or(true, |d| d.as_secs() > 600)
+}
+
+/// BatteryHub is where these levels come from, and it starts with Windows. Under our shell that does not always happen
+/// (after a reboot the chips simply disappeared), so when it is not running and its history has gone quiet, start it with
+/// the desktop user's own token. Only in the first minutes after the bar starts (an app the user closed on purpose stays
+/// closed) and on a worker thread: the bar's paint never waits for a process enumeration.
+pub fn ensure_running() {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    if START.get_or_init(std::time::Instant::now).elapsed().as_secs() > 180 || !quiet() {
+        return;
+    }
+    let t = now();
+    if t.saturating_sub(WAKE.load(Ordering::Relaxed)) < 30 || WAKE_BUSY.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    WAKE.store(t, Ordering::Relaxed);
+    std::thread::spawn(|| {
+        if winrust_common::proc::pids("BatteryHub.exe").is_empty()
+            && let Some(exe) = battery_hub()
+        {
+            winrust_common::launch::program(&exe.to_string_lossy());
+        }
+        WAKE_BUSY.store(false, Ordering::Relaxed);
+    });
 }
 
 /// How long a device that stopped reporting is still shown (it was switched off, not 0 %).

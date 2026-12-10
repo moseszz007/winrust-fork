@@ -2199,6 +2199,7 @@ fn refresh_status() {
         if n % 3 == 0 {
             read_wifi();
         }
+        wireless::ensure_running(); // its history is where the device chips come from; start it when Windows did not
     }
     unsafe {
         // icons of apps that died without NIM_DELETE

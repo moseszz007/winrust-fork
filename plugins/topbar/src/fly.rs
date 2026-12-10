@@ -367,6 +367,22 @@ pub fn load_apps() {
     *APPS.lock().unwrap() = v;
 }
 
+/// Every Start app with its category, one "category<TAB>name<TAB>address" per line: `--classify` writes this out to check
+/// the table against the machine's real list (the address tells why a name matched: shortcut folder, package id or exe).
+pub fn classify_report() -> String {
+    let apps = APPS.lock().unwrap();
+    let mut rows: Vec<(String, String, String)> = apps
+        .iter()
+        .map(|(name, path)| {
+            let path = wstr(path);
+            let cat = crate::categories::of(name, &path);
+            (cat.slug().to_string(), name.clone(), path)
+        })
+        .collect();
+    rows.sort_by(|a, b| (a.0.as_str(), a.1.to_lowercase()).cmp(&(b.0.as_str(), b.1.to_lowercase())));
+    rows.into_iter().map(|(cat, name, path)| format!("{cat}\t{name}\t{path}")).collect::<Vec<_>>().join("\r\n")
+}
+
 const GROUP: &str = "group:";
 static OPEN_GROUP: Mutex<String> = Mutex::new(String::new());
 

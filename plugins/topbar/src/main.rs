@@ -39,6 +39,7 @@ mod recent; // recent documents for Start's "Recommended" block
 mod weather; // the weather chip between the tray and the system group
 mod arke; // the file manager: launching and upstream updates
 mod wireless; // battery chips of BatteryHub's devices
+mod categories; // Start's categories: which known program belongs where
 mod thumbs;
 mod wmi;
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
@@ -4698,6 +4699,15 @@ fn main() {
             inp.GdiplusVersion = 1;
             GdiplusStartup(&mut tok, &inp, null_mut());
             screenshot();
+            return;
+        }
+        // `topbar --classify`: every Start app with the category the table gives it, one "category<TAB>name" per line, in
+        // %TEMP%\topbar-classify.txt. A check for the category view, no window is created.
+        if std::env::args().any(|a| a == "--classify") {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            fly::load_apps();
+            let path = std::env::temp_dir().join("topbar-classify.txt");
+            let _ = std::fs::write(&path, fly::classify_report());
             return;
         }
         // `topbar --preview quick|wifi`: one flyout on its own (no bar, no hooks), to look at a style change; the process is closed by hand

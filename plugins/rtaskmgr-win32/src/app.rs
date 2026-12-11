@@ -14,6 +14,7 @@ use winapi::um::winuser::*;
 pub enum Btn {
     RunTask,
     EndTask,
+    Restart,
     Efficiency,
     More,
     SvcStart,
@@ -97,6 +98,7 @@ pub enum Act {
     RunTask,
     EndTask,
     EndTree,
+    Restart,
     Efficiency,
     Suspend(bool),
     Prio(u32),
@@ -161,6 +163,23 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn page_buttons(p: Page) -> Vec<(Btn, &'static str, char)> {
+    let mut v = page_buttons_inner(p);
+    if matches!(p, Page::Processes | Page::Details | Page::Users) {
+        if let Some(i) = v.iter().position(|x| x.0 == Btn::EndTask) {
+            v.insert(
+                i + 1,
+                (
+                    Btn::Restart,
+                    t!("Перезапустить", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重新启动"),
+                    '\u{E72C}',
+                ),
+            );
+        }
+    }
+    v
+}
+
+fn page_buttons_inner(p: Page) -> Vec<(Btn, &'static str, char)> {
     match p {
         Page::Processes => vec![(Btn::RunTask, t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务"), '\u{E710}'), (Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务"), '\u{E711}'), (Btn::Efficiency, t!("Режим эффективности", "Efficiency mode", ja: "効率モード", pt: "Modo de eficiência", zh: "能效模式"), '\u{E945}'), (Btn::More, "", '\u{E712}')],
         Page::Users => vec![(Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
@@ -387,7 +406,7 @@ impl App {
         let has_sel = ui.sel.is_some();
         match b {
             Btn::RunTask | Btn::More => true,
-            Btn::EndTask | Btn::Efficiency | Btn::SvcStart | Btn::SvcStop | Btn::StartEnable | Btn::StartDisable | Btn::RuleDelete | Btn::BoostOn | Btn::BoostOff => {
+            Btn::EndTask | Btn::Restart | Btn::Efficiency | Btn::SvcStart | Btn::SvcStop | Btn::StartEnable | Btn::StartDisable | Btn::RuleDelete | Btn::BoostOn | Btn::BoostOff => {
                 let _ = d;
                 has_sel
             }
@@ -764,6 +783,7 @@ impl App {
         match b {
             Btn::RunTask => self.do_act(Act::RunTask),
             Btn::EndTask => self.do_act(Act::EndTask),
+            Btn::Restart => self.do_act(Act::Restart),
             Btn::Efficiency => self.do_act(Act::Efficiency),
             Btn::SvcStart => self.do_act(Act::SvcStart),
             Btn::SvcStop => self.do_act(Act::SvcStop),
@@ -833,6 +853,9 @@ impl App {
                     MI::Item(t!("Правило: понижать приоритет при ЦП > 25% дольше 60 с", "Rule: lower priority when CPU > 25% for over 60 s", ja: "ルール: CPU が 60 秒を超えて 25% を超えたら優先度を下げる", pt: "Regra: reduzir a prioridade quando a CPU > 25% por mais de 60 s", zh: "规则：CPU 超过 25% 持续 60 秒以上时降低优先级"), Act::RuleLower),
                     MI::Item(t!("Правило: уведомлять при ЦП > 25% дольше 60 с", "Rule: notify when CPU > 25% for over 60 s", ja: "ルール: CPU が 60 秒を超えて 25% を超えたら通知する", pt: "Regra: avisar quando a CPU > 25% por mais de 60 s", zh: "规则：CPU 超过 25% 持续 60 秒以上时通知"), Act::RuleNotify),
                 ]);
+                if let Some(i) = v.iter().position(|m| matches!(m, MI::Item(_, Act::EndTree))) {
+                    v.insert(i + 1, MI::Item(t!("Перезапустить", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重新启动"), Act::Restart));
+                }
                 v
             }
             Page::Services => vec![MI::Item(t!("Запустить службу", "Start service", ja: "サービスを開始", pt: "Iniciar serviço", zh: "启动服务"), Act::SvcStart), MI::Item(t!("Остановить службу", "Stop service", ja: "サービスを停止", pt: "Parar serviço", zh: "停止服务"), Act::SvcStop)],
@@ -1003,7 +1026,7 @@ impl App {
         if pids.is_empty() {
             return;
         }
-        if matches!(act, Act::EndTask | Act::EndTree | Act::Suspend(true)) {
+        if matches!(act, Act::EndTask | Act::EndTree | Act::Restart | Act::Suspend(true)) {
             let d = self.data.borrow();
             let total = pids.len();
             pids.retain(|&p| d.sys.process(sysinfo::Pid::from_u32(p)).is_none_or(|x| !CRITICAL.contains(&x.name().to_string_lossy().to_lowercase().as_str())));
@@ -1014,6 +1037,12 @@ impl App {
                     return;
                 }
             }
+        }
+        if act == Act::Restart
+            && pids.len() > 1
+            && !self.confirm(&tf!("Перезапустить {} процессов?", "Restart {} processes?", ja: "{} 個のプロセスを再起動しますか?", pt: "Reiniciar {} processos?", zh: "重新启动 {} 个进程？", pids.len()))
+        {
+            return;
         }
         if (act == Act::EndTask && pids.len() > 1 || act == Act::EndTree) && !self.confirm(&tf!("Завершить процессов: {} (для дерева — вместе с потомками)?", "End {} processes (for a tree, together with their children)?", ja: "{} 個のプロセスを終了しますか (ツリーの場合は子プロセスも含む)?", pt: "Finalizar {} processos (no caso de árvore, junto com os filhos)?", zh: "结束 {} 个进程（若是进程树，将连同子进程一起结束）？", pids.len())) {
             return;
@@ -1035,6 +1064,32 @@ impl App {
                 let ok = all.iter().filter(|&&p| d.sys.process(sysinfo::Pid::from_u32(p)).is_some_and(|x| x.kill())).count();
                 drop(d);
                 self.toast(&tf!("Завершено {ok} из {} (с потомками)", "Ended {ok} of {} (with children)", ja: "{} 件中 {ok} 件を終了しました (子プロセス含む)", pt: "Finalizados {ok} de {} (com os filhos)", zh: "已结束 {ok} 个，共 {} 个（含子进程）", all.len()));
+            }
+            Act::Restart => {
+                let targets: Vec<(u32, String)> = {
+                    let d = self.data.borrow();
+                    pids.iter()
+                        .filter_map(|&p| {
+                            let cl = winrust_common::proc::cmdline(p)?;
+                            d.procs.iter().any(|x| x.pid == p).then_some((p, cl))
+                        })
+                        .collect()
+                };
+                let killed = {
+                    let d = self.data.borrow();
+                    targets
+                        .iter()
+                        .filter(|(p, _)| d.sys.process(sysinfo::Pid::from_u32(*p)).is_some_and(|x| x.kill()))
+                        .count()
+                };
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                let started = targets.iter().filter(|(_, cl)| winrust_common::launch::run_cmdline(cl)).count();
+                self.toast(&format!(
+                    "{}: {started}/{} ({} {killed})",
+                    t!("Перезапущено", "Restarted", ja: "再起動", pt: "Reiniciados", zh: "已重新启动"),
+                    targets.len(),
+                    t!("завершено", "ended", ja: "終了", pt: "encerrados", zh: "已结束")
+                ));
             }
             Act::Prio(c) => report(t!("Приоритет", "Priority", ja: "優先度", pt: "Prioridade", zh: "优先级"), pids.iter().filter(|&&p| sys::set_priority(p, c)).count()),
             Act::Suspend(on) => {

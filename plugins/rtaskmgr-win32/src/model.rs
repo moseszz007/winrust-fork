@@ -153,8 +153,33 @@ pub fn fmt_net_ru(bps: f64, known: bool) -> String {
     if mbit < 0.05 { t!("0 Мбит/с", "0 Mbps", ja: "0 Mbps", pt: "0 Mbps", zh: "0 Mbps").into() } else { tf!("{} Мбит/с", "{} Mbps", ja: "{} Mbps", pt: "{} Mbps", zh: "{} Mbps", dec(mbit, 1)) }
 }
 
+/// Arke is the file manager in WinRust: show it as "Файлы" with the Windows File Explorer icon everywhere.
+fn is_arke(p: &Proc) -> bool {
+    p.name.eq_ignore_ascii_case("arke.exe")
+        || p.exe.as_deref().is_some_and(|e| e.replace('/', "\\").to_lowercase().ends_with(r"\arke.exe"))
+}
+
+fn files_label() -> String {
+    t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件").to_string()
+}
+
+fn arke_icon() -> Option<String> {
+    std::env::var_os("windir").map(|w| format!(r"{}\explorer.exe", std::path::Path::new(&w).display()))
+}
+
+fn row_icon(p: &Proc) -> Option<String> {
+    if is_arke(p) {
+        arke_icon()
+    } else {
+        p.exe.clone()
+    }
+}
+
 /// Описание/имя для отображения: описание файла, если известно, иначе имя без «.exe».
 fn friendly(d: &Data, p: &Proc) -> String {
+    if is_arke(p) {
+        return files_label();
+    }
     if let Some(r) = p.exe.as_deref().and_then(|e| d.res.get(e))
         && !r.desc.is_empty() {
             return r.desc;
@@ -168,6 +193,9 @@ fn svc_display(d: &Data, pid: u32) -> Option<String> {
 }
 
 fn child_name(d: &Data, p: &Proc) -> String {
+    if is_arke(p) {
+        return files_label();
+    }
     if p.name.eq_ignore_ascii_case("svchost.exe")
         && let Some(s) = svc_display(d, p.pid) {
             return tf!("Узел службы: {s}", "Service host: {s}", ja: "サービス ホスト: {s}", pt: "Host de serviço: {s}", zh: "服务主机：{s}");
@@ -224,7 +252,7 @@ fn proc_row(d: &Data, key: String, depth: u8, name: String, members: &[&Proc], e
         depth,
         expandable,
         expanded,
-        icon_path: members.iter().find_map(|p| p.exe.clone()),
+        icon_path: members.iter().find_map(|p| row_icon(p)),
         cells: vec![name, status.into(), fmt_cpu(cpu), fmt_mem_ru(mem), fmt_disk_ru(disk), fmt_net_ru(net, etw), if gpu >= 0.05 { format!("{}%", dec(gpu as f64, 0)) } else { "0%".into() }, suspect::label(sev).to_string()],
         heat: vec![None, None, Some((cpu as f64, 40.0)), Some((mem as f64, 1.5e9)), Some((disk, 5e6)), Some((net, 5e6)), Some((gpu as f64, 40.0)), None],
         sortv: vec![f64::NAN, f64::NAN, cpu as f64, mem as f64, disk, net, gpu as f64, sev as f64],
@@ -309,8 +337,8 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
             .filter(|p| q.is_empty() || matches(d, p, &q))
             .map(|p| Row {
                 key: p.pid.to_string(),
-                icon_path: p.exe.clone(),
-                cells: vec![p.name.clone(), p.pid.to_string(), (if d.suspended.contains(&p.pid) { t!("Приостановлен", "Suspended", ja: "中断中", pt: "Suspenso", zh: "已挂起") } else { t!("Выполняется", "Running", ja: "実行中", pt: "Em execução", zh: "正在运行") }).into(), fmt_cpu(p.cpu), fmt_mem_ru(p.mem), fmt_disk_ru(p.disk), process_cmd(d, p.pid)],
+                icon_path: row_icon(p),
+                cells: vec![if is_arke(p) { files_label() } else { p.name.clone() }, p.pid.to_string(), (if d.suspended.contains(&p.pid) { t!("Приостановлен", "Suspended", ja: "中断中", pt: "Suspenso", zh: "已挂起") } else { t!("Выполняется", "Running", ja: "実行中", pt: "Em execução", zh: "正在运行") }).into(), fmt_cpu(p.cpu), fmt_mem_ru(p.mem), fmt_disk_ru(p.disk), process_cmd(d, p.pid)],
                 sortv: vec![f64::NAN, p.pid as f64, f64::NAN, p.cpu as f64, p.mem as f64, p.disk, f64::NAN],
                 pids: vec![p.pid],
                 heat: vec![None; 7],

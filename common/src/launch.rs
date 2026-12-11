@@ -12,6 +12,7 @@
 //! an app opened from the bar that asked for admin rights got a copy without them, quietly (WinRust Disk relaunched
 //! itself that way forever). Other callers keep `runas /trustlevel`; ShellExecuteW is the last resort.
 
+use std::path::Path;
 use std::process::Command;
 
 /// CreateProcessW flag: no console window for the helper.
@@ -59,7 +60,7 @@ pub fn program(target: &str) -> bool {
         return false;
     }
     if matches!(ext_of(target).as_str(), "exe" | "com" | "scr") {
-        if elevated() && as_session_user(&format!("\"{target}\"")) {
+        if elevated() && as_session_user(&format!("\"{target}\"")).is_some() {
             return true;
         }
         if Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok() {
@@ -67,6 +68,83 @@ pub fn program(target: &str) -> bool {
         }
     }
     shell_execute(target)
+}
+
+/// Runs `cmdline` as the desktop's unelevated session user (sihost/Explorer token). Returns the spawned PID.
+/// When not elevated, spawns normally.
+pub fn run_deelevated(cmdline: &str) -> Option<u32> {
+    use std::os::windows::process::CommandExt;
+    if elevated() {
+        if let Some(pid) = as_session_user(cmdline) {
+            return Some(pid);
+        }
+    }
+    let (exe, rest) = split_cmdline(cmdline);
+    let mut cmd = Command::new(&exe);
+    cmd.raw_arg(rest).creation_flags(NO_WINDOW);
+    if let Some(dir) = Path::new(&exe).parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn().ok().map(|c| c.id())
+}
+
+/// Starts an exe with its arguments as the desktop user: true when something was started.
+pub fn program_exe(target: &str, args: &str) -> bool {
+    let target = target.trim().trim_matches('"');
+    if target.is_empty() {
+        return false;
+    }
+    let mut cmdline = format!("\"{target}\"");
+    if !args.trim().is_empty() {
+        cmdline.push(' ');
+        cmdline.push_str(args);
+    }
+    if elevated() && as_session_user_in(&cmdline, Path::new(target).parent()).is_some() {
+        return true;
+    }
+    use std::os::windows::process::CommandExt;
+    let (exe, rest) = split_cmdline(&cmdline);
+    let mut cmd = Command::new(exe);
+    cmd.raw_arg(rest).creation_flags(NO_WINDOW);
+    if let Some(dir) = Path::new(target).parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn().is_ok()
+}
+
+/// Restarts a process with its original command line, as the desktop user. true when started.
+pub fn run_cmdline(cmdline: &str) -> bool {
+    let cmdline = cmdline.trim();
+    if cmdline.is_empty() {
+        return false;
+    }
+    let (exe, _) = split_cmdline(cmdline);
+    let dir = Path::new(&exe).parent();
+    if elevated() && as_session_user_in(cmdline, dir).is_some() {
+        return true;
+    }
+    use std::os::windows::process::CommandExt;
+    let (exe, rest) = split_cmdline(cmdline);
+    let mut cmd = Command::new(exe);
+    cmd.raw_arg(rest);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn().is_ok()
+}
+
+/// Splits a Windows command line into the exe and the rest (quotes around the exe are dropped).
+fn split_cmdline(cmdline: &str) -> (String, String) {
+    let s = cmdline.trim();
+    if let Some(rest) = s.strip_prefix('"') {
+        if let Some(i) = rest.find('"') {
+            return (rest[..i].to_string(), rest[i + 1..].trim_start().to_string());
+        }
+    }
+    match s.split_once(' ') {
+        Some((exe, args)) => (exe.to_string(), args.to_string()),
+        None => (s.to_string(), String::new()),
+    }
 }
 
 /// This process really has admin rights: the Administrators group is on. The "basic user" token says it is elevated too
@@ -77,8 +155,13 @@ fn elevated() -> bool {
 
 /// Starts `cmdline` with the token of the session's own shell host (sihost.exe, always there and never elevated; Explorer
 /// when it is missing): the token a program started from the desktop gets. Needs an elevated caller (CreateProcessWithTokenW
-/// wants SeImpersonatePrivilege). False when nothing was started.
-fn as_session_user(cmdline: &str) -> bool {
+/// wants SeImpersonatePrivilege). Returns the spawned PID.
+fn as_session_user(cmdline: &str) -> Option<u32> {
+    as_session_user_in(cmdline, None)
+}
+
+/// Same as [`as_session_user`], with the new process's current directory (None = the user profile).
+fn as_session_user_in(cmdline: &str, workdir: Option<&Path>) -> Option<u32> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, HANDLE},
         Security::{DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary},
@@ -96,7 +179,7 @@ fn as_session_user(cmdline: &str) -> bool {
         // the donors in this session, sihost first
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap.is_null() || snap as isize == -1 {
-            return false;
+            return None;
         }
         let mut pe: PROCESSENTRY32W = std::mem::zeroed();
         pe.dwSize = size_of::<PROCESSENTRY32W>() as u32;
@@ -120,7 +203,10 @@ fn as_session_user(cmdline: &str) -> bool {
         }
         CloseHandle(snap);
         donors.sort();
-        let dir = std::env::var("USERPROFILE").map(|d| wide(&d)).unwrap_or_else(|_| vec![0]);
+        let dir = workdir
+            .map(|d| wide(&d.to_string_lossy()))
+            .or_else(|| std::env::var("USERPROFILE").ok().map(|d| wide(&d)))
+            .unwrap_or_else(|| vec![0]);
         for (_, pid) in donors {
             let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if p.is_null() {
@@ -144,12 +230,13 @@ fn as_session_user(cmdline: &str) -> bool {
             let ok = CreateProcessWithTokenW(prim, 0, std::ptr::null(), cmd.as_mut_ptr(), CREATE_UNICODE_ENVIRONMENT, std::ptr::null(), dir.as_ptr(), &si, &mut pi) != 0;
             CloseHandle(prim);
             if ok {
+                let pid = pi.dwProcessId;
                 CloseHandle(pi.hProcess);
                 CloseHandle(pi.hThread);
-                return true;
+                return Some(pid);
             }
         }
-        false
+        None
     }
 }
 

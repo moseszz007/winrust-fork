@@ -1246,6 +1246,20 @@ unsafe fn lnk_target(lnk: &[u16]) -> String {
     .unwrap_or_default()
 }
 
+/// The real file a shortcut points at (no icon-location fallback): used to start the target itself instead of handing
+/// the .lnk to Explorer, which would inherit this elevated bar's token and make the app run as administrator.
+unsafe fn lnk_path_target(lnk: &[u16]) -> String {
+    (|| -> Option<String> {
+        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
+        let mut b = [0u16; 520];
+        sl.GetPath(&mut b, null_mut(), 0).ok()?;
+        let path = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0)?]);
+        (!path.is_empty()).then(|| path.to_lowercase())
+    })()
+    .unwrap_or_default()
+}
+
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
     // Arke is the file manager here, and it goes by the name "Файлы" with the Windows folder icon
@@ -3577,21 +3591,48 @@ unsafe fn msix_app_id(lnk: &str) -> Option<String> {
     fly::apps_folder().into_iter().map(|a| a.1).find(|id| id.to_lowercase().starts_with(&prefix))
 }
 
+fn ulog(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("topbar-uwp.log")) {
+        let _ = writeln!(f, "[{}] {}", std::process::id(), msg);
+    }
+}
+
 /// Starts a Store app by its app id; a running one comes to the front. The bar runs with admin rights (see the launcher),
-/// and a UWP app activated from an elevated process is started but immediately suspended: its window stays cloaked and
-/// never appears, so the pin looked dead. Explorer hands the address to the shell, which starts the app with the desktop
-/// user's normal token. false = it did not start (the caller falls back to its own target).
+/// and COM activation from an elevated process cloaks UWP windows (`DWMWA_CLOAKED=2`). So when elevated we run the
+/// activation from a de-elevated copy of ourselves (session token) and grant it foreground rights.
 unsafe fn activate_app(aumid: &str) -> bool {
-    // the shell's own route: works for every app kind (Store, web app) and focuses a running window instead of a copy
-    let by_shell = || Command::new("explorer.exe").arg(format!(r"shell:AppsFolder\{aumid}")).spawn().is_ok();
-    if winrust_common::proc::elevated() && by_shell() {
+    use windows::Win32::UI::Shell::{ACTIVATEOPTIONS, ApplicationActivationManager, IApplicationActivationManager};
+    let elevated = winrust_common::proc::elevated();
+    ulog(&format!("activate_app aumid={aumid:?} elevated={elevated}"));
+    if elevated {
+        if let Ok(exe) = std::env::current_exe() {
+            let cmd = format!("\"{}\" --activate \"{}\"", exe.display(), aumid.replace('"', ""));
+            let pid = winrust_common::launch::run_deelevated(&cmd);
+            ulog(&format!("  run_deelevated => {pid:?} cmd={cmd:?}"));
+            if let Some(pid) = pid {
+                let ok = AllowSetForegroundWindow(pid);
+                ulog(&format!("  AllowSetForegroundWindow({pid}) => {ok}"));
+                return true;
+            }
+        }
+        // fallback: shell route (may still cloak, but better than nothing)
+        let arg = format!(r"shell:AppsFolder\{aumid}");
+        let r = Command::new("explorer.exe").arg(&arg).spawn();
+        ulog(&format!("  fallback shell spawn => {:?}", r.as_ref().map(|c| c.id()).map_err(|e| e.to_string())));
+        return r.is_ok();
+    }
+    // not elevated: COM activation works and can focus an existing window
+    let res = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
+        .and_then(|m| m.ActivateApplication(PCWSTR(wide(aumid).as_ptr()), PCWSTR::null(), ACTIVATEOPTIONS(0)));
+    ulog(&format!("  COM ActivateApplication => {:?}", res.as_ref().map(|_| ()).map_err(|e| e.code().0)));
+    if res.is_ok() {
         return true;
     }
-    use windows::Win32::UI::Shell::{ACTIVATEOPTIONS, ApplicationActivationManager, IApplicationActivationManager};
-    let activated = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
-        .and_then(|m| m.ActivateApplication(PCWSTR(wide(aumid).as_ptr()), PCWSTR::null(), ACTIVATEOPTIONS(0)))
-        .is_ok();
-    activated || by_shell()
+    let arg = format!(r"shell:AppsFolder\{aumid}");
+    let r = Command::new("explorer.exe").arg(&arg).spawn();
+    ulog(&format!("  shell fallback => {:?}", r.as_ref().map(|c| c.id()).map_err(|e| e.to_string())));
+    r.is_ok()
 }
 
 /// Opens a file, shortcut, URI or program with the desktop user's normal token: the bar itself may run elevated (see the
@@ -3611,6 +3652,13 @@ unsafe fn open(path: &[u16]) {
             if activate_app(id) {
                 return;
             }
+        }
+        // Start the real target instead of letting Explorer open the .lnk: this bar may run elevated, and an Explorer
+        // started from it would pass the admin token on (Arke then warned that it ran as administrator).
+        let target = lnk_path_target(&wide(&p));
+        if !target.is_empty() && winrust_common::launch::is_program(&target) {
+            winrust_common::launch::program_exe(&target, &args);
+            return;
         }
     }
     if p.to_lowercase().starts_with("ms-settings:") {
@@ -4710,6 +4758,61 @@ fn main() {
             let _ = std::fs::write(&path, fly::classify_report());
             return;
         }
+        // `topbar --activate <AUMID>`: activate a Store/UWP app via COM. Run as the desktop (unelevated) user so the
+        // window is not cloaked the way an elevated activation leaves it.
+        if let Some(aumid) = std::env::args().skip_while(|a| a != "--activate").nth(1) {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let elevated = winrust_common::proc::elevated();
+            ulog(&format!("--activate aumid={aumid:?} elevated={elevated}"));
+            // A UWP activation from a process that is not foreground is started in the background (cloaked). Take the
+            // foreground for a moment so the shell treats the activation as a user action.
+            let fg: HWND;
+            unsafe {
+                let cls = wide("topbar_act");
+                let hi = GetModuleHandleW(null());
+                let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: hi, lpszClassName: cls.as_ptr(), ..zeroed() };
+                RegisterClassW(&wc);
+                fg = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls.as_ptr(), cls.as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null());
+                if !fg.is_null() {
+                    ShowWindow(fg, SW_SHOW);
+                    // The parent grants us ASFW right right after spawning: retry briefly.
+                    let mut got = false;
+                    for _ in 0..20 {
+                        if GetForegroundWindow() == fg || SetForegroundWindow(fg) != 0 {
+                            got = true;
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                    }
+                    ulog(&format!("  foreground={got}"));
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+            }
+            // Chromium web apps are not registered with the activation manager (it answers E_INVALIDARG): the shell opens
+            // them by their AppsFolder address, and this copy is already unelevated.
+            if is_pwa_id(&aumid) || aumid.contains("_crx_") {
+                let arg = format!(r"shell:AppsFolder\{aumid}");
+                let r = std::process::Command::new("explorer.exe").arg(&arg).spawn();
+                ulog(&format!("  PWA shell spawn => {:?}", r.as_ref().map(|c| c.id()).map_err(|e| e.to_string())));
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                unsafe {
+                    if !fg.is_null() {
+                        DestroyWindow(fg);
+                    }
+                }
+                return;
+            }
+            use windows::Win32::UI::Shell::{ACTIVATEOPTIONS, ApplicationActivationManager, IApplicationActivationManager};
+            let res = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
+                .and_then(|m| m.ActivateApplication(PCWSTR(wide(&aumid).as_ptr()), PCWSTR::null(), ACTIVATEOPTIONS(0)));
+            ulog(&format!("  COM ActivateApplication => {:?}", res.as_ref().map(|_| ()).map_err(|e| e.code().0)));
+            unsafe {
+                if !fg.is_null() {
+                    DestroyWindow(fg);
+                }
+            }
+            return;
+        }
         // `topbar --preview quick|wifi`: one flyout on its own (no bar, no hooks), to look at a style change; the process is closed by hand
         if let Some(p) = std::env::args().skip_while(|a| a != "--preview").nth(1) {
             SetProcessDPIAware();
@@ -4763,10 +4866,18 @@ fn main() {
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), bar_h(), null_mut(), null_mut(), hi, null());
+        let start_only = std::env::var_os("APPDATA")
+            .map(|a| std::path::PathBuf::from(a).join("topbar-mode.txt"))
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().eq_ignore_ascii_case("start"))
+            .unwrap_or(false);
         // Our own Shell_TrayWnd (hidden, topmost, so apps find it before explorer's): apps register their tray icons here.
-        let tc = wide("Shell_TrayWnd");
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tray_proc), hInstance: hi, lpszClassName: tc.as_ptr(), ..zeroed() });
-        HOST.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, tc.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hi, null()));
+        // In start-only mode the real Windows taskbar keeps the tray.
+        if !start_only {
+            let tc = wide("Shell_TrayWnd");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tray_proc), hInstance: hi, lpszClassName: tc.as_ptr(), ..zeroed() });
+            HOST.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, tc.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hi, null()));
+        }
         // The bar may run elevated while apps and explorer do not; UIPI would drop their messages to us (icon data, appbar callbacks).
         ChangeWindowMessageFilterEx(HOST.get(), WM_COPYDATA, MSGFLT_ALLOW, null_mut());
         // ITaskbarList::HrInit reads the task band from this property of the first Shell_TrayWnd, which is ours: without it
@@ -4793,26 +4904,32 @@ fn main() {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(thumbs::pv_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: pvc.as_ptr(), ..zeroed() });
         thumbs::PVWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, pvc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
         OLD_STATE.set(remember_taskbar_state());
-        appbar_new(hwnd);
-        // Without explorer nobody is the "taskman" window, so Windows treats minimized windows as loose icons and leaves
-        // them as caption stubs on the desktop. Becoming that window (what explorer's taskbar does) makes them hide properly
-        // and gets us HSHELL_GETMINRECT. Only when explorer's taskbar is absent: with it running its own registration stays.
-        if find_other("Shell_TrayWnd").is_null() {
-            if let Some(f) = GetProcAddress(GetModuleHandleW(wide("user32.dll").as_ptr()), b"SetTaskmanWindow\0".as_ptr()) {
-                std::mem::transmute::<_, unsafe extern "system" fn(HWND) -> i32>(f)(hwnd);
+        if !start_only {
+            appbar_new(hwnd);
+            // Without explorer nobody is the "taskman" window, so Windows treats minimized windows as loose icons and leaves
+            // them as caption stubs on the desktop. Becoming that window (what explorer's taskbar does) makes them hide properly
+            // and gets us HSHELL_GETMINRECT. Only when explorer's taskbar is absent: with it running its own registration stays.
+            if find_other("Shell_TrayWnd").is_null() {
+                if let Some(f) = GetProcAddress(GetModuleHandleW(wide("user32.dll").as_ptr()), b"SetTaskmanWindow\0".as_ptr()) {
+                    std::mem::transmute::<_, unsafe extern "system" fn(HWND) -> i32>(f)(hwnd);
+                }
             }
+            // window events for the shell (minimize target, HSHELL_FLASH): also next to explorer, whose taskbar we hide
+            RegisterShellHookWindow(hwnd);
+            hide_taskbar();
+            place(hwnd);
+            refresh();
+            announce(); // apps already running re-add their icons to us
+            SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
+            BAR.store(hwnd as isize, Relaxed);
+            hist::init(hwnd);
+            bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)
+            SetTimer(hwnd, 3, 250, None); // fullscreen watch
+        } else {
+            // Start-menu-only mode: keep the Windows taskbar, do not reserve space, do not show the bar.
+            BAR.store(hwnd as isize, Relaxed);
+            ShowWindow(hwnd, SW_HIDE);
         }
-        // window events for the shell (minimize target, HSHELL_FLASH): also next to explorer, whose taskbar we hide
-        RegisterShellHookWindow(hwnd);
-        hide_taskbar();
-        place(hwnd);
-        refresh();
-        announce(); // apps already running re-add their icons to us
-        SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
-        BAR.store(hwnd as isize, Relaxed);
-        hist::init(hwnd);
-        bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)
-        SetTimer(hwnd, 3, 250, None); // fullscreen watch
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0); // EVENT_SYSTEM_MOVESIZESTART..END
         // foreground, minimize start/end, create..hide, name, cloaked/uncloaked (2 = WINEVENT_SKIPOWNPROCESS). Not
         // LOCATIONCHANGE: it fires for every caret and cursor move; a fullscreen switch comes as ABN_FULLSCREENAPP and the 1 s tick

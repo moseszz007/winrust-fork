@@ -351,6 +351,15 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             head(t!("По умолчанию", "Defaults", ja: "既定値", pt: "Padrões", zh: "默认值")),
             Row {
                 confirm: true,
+                ..Row::new(
+                    t!("Вернуть панель Windows", "Return to the Windows taskbar", ja: "Windows のタスクバーに戻す", pt: "Voltar à barra de tarefas do Windows", zh: "返回 Windows 任务栏"),
+                    Kind::Danger,
+                    |_| crate::close_bar(),
+                )
+                .hint(t!("WinRust закроется, панель задач Windows вернётся", "WinRust closes and the Windows taskbar comes back", ja: "WinRust を終了して Windows のタスクバーに戻します", pt: "Fecha o WinRust e volta a barra de tarefas do Windows", zh: "关闭 WinRust 并恢复 Windows 任务栏"))
+            },
+            Row {
+                confirm: true,
                 ..Row::new(t!("Сбросить всё по умолчанию", "Reset everything to defaults", ja: "すべて初期設定に戻す", pt: "Restaurar tudo ao padrão", zh: "将所有设置恢复默认"), Kind::Danger, |_| {
                     i18n::style::reset_all();
                     crate::OPTS.iter().for_each(|o| crate::set_opt(o.0, 0));

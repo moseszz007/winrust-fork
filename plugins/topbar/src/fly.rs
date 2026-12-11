@@ -7,6 +7,7 @@ use std::{
     collections::HashMap,
     sync::atomic::{AtomicI32, Ordering::Relaxed},
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_END, VK_F10, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -267,6 +268,7 @@ thread_local! {
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
     static START_ICONS: RefCell<HashMap<(Vec<u16>, i32), HICON>> = RefCell::new(HashMap::new()); // the pinned tiles, by path and drawn size
     static SEL: Cell<usize> = const { Cell::new(usize::MAX) }; // Start: the row Enter opens (arrow keys move it)
+    static KNAV: Cell<bool> = const { Cell::new(false) }; // the selection was moved by the keyboard: draw the focus ring
     static CATS: Cell<bool> = const { Cell::new(false) }; // Start lists categories instead of the A–Z list
     static START_H: Cell<i32> = const { Cell::new(720) }; // Start's height for this screen, set when it opens
     static CITY_EDIT: Cell<bool> = const { Cell::new(false) }; // the weather panel's city field is being typed in
@@ -2983,6 +2985,13 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             fill(dc, RECT { left: rc.left, top: rc.bottom - 1, right: rc.right, bottom: rc.bottom }, b, 0);
                             fill(dc, RECT { left: rc.right - 1, top: rc.top, right: rc.right, bottom: rc.bottom }, b, 0);
                         }
+                        if row_sel && KNAV.get() {
+                            let f = mix(pal().bg, pal().accent, 0.75);
+                            fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.top + 3 }, f, 0);
+                            fill(dc, RECT { left: rc.left + 1, top: rc.bottom - 3, right: rc.right - 1, bottom: rc.bottom - 1 }, f, 0);
+                            fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.left + 3, bottom: rc.bottom - 1 }, f, 0);
+                            fill(dc, RECT { left: rc.right - 3, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 }, f, 0);
+                        }
                         let ic = icon_of_path(&app.1);
                         if i < pins {
                             // pinned app: a tile in the grid, icon over a centred label
@@ -3230,6 +3239,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_MOUSEMOVE => {
+            if KNAV.get() {
+                KNAV.set(false);
+            }
             if let Some((t, down, _)) = TILE_GRAB.get() {
                 TILE_GRAB.set(Some((t, down, (x, y))));
                 InvalidateRect(hw, null(), 0);
@@ -3246,6 +3258,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
         }
         WM_LBUTTONDOWN => {
+            KNAV.set(false);
             let hit = act_at(k, x, y);
             if CTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::Ctx(_)))) {
                 CTX.set(None); // a click beside the open menu only closes it
@@ -3339,6 +3352,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     cur.saturating_sub(1)
                 };
                 SEL.set(s);
+                KNAV.set(true);
                 let f = filtered();
                 let (sw, sh) = size(Kind::Start);
                 let StartLayout { pins, rows, .. } = start_layout(&f, sw, sh);
@@ -3349,6 +3363,44 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     SCROLL.set(SCROLL.get().min(sp).max((sp + 1).saturating_sub(rows as usize)));
                 }
                 InvalidateRect(hw, null(), 0);
+            }
+        }
+        WM_KEYDOWN if k == Kind::Start && (wp == VK_HOME as usize || wp == VK_END as usize || wp == VK_PRIOR as usize || wp == VK_NEXT as usize) => {
+            // Home/End/PageUp/PageDown jump through the list; the row stays visible like with the arrows
+            let n = filtered().len();
+            if n > 0 {
+                let f = filtered();
+                let (sw, sh) = size(Kind::Start);
+                let StartLayout { pins, rows, .. } = start_layout(&f, sw, sh);
+                let cur = SEL.get();
+                let s = if wp == VK_HOME as usize {
+                    pins.min(n - 1)
+                } else if wp == VK_END as usize {
+                    n - 1
+                } else if wp == VK_PRIOR as usize {
+                    if cur == usize::MAX { pins } else { cur.saturating_sub(rows as usize).max(pins) }
+                } else if cur == usize::MAX {
+                    pins
+                } else {
+                    (cur + rows as usize).min(n - 1)
+                };
+                SEL.set(s);
+                KNAV.set(true);
+                if s < pins {
+                    SCROLL.set(0);
+                } else {
+                    let sp = s - pins;
+                    SCROLL.set(SCROLL.get().min(sp).max((sp + 1).saturating_sub(rows as usize)));
+                }
+                InvalidateRect(hw, null(), 0);
+            }
+        }
+        WM_KEYDOWN if k == Kind::Start && wp == VK_F10 as usize && GetKeyState(VK_SHIFT as i32) < 0 => {
+            let s = SEL.get();
+            if s != usize::MAX {
+                if let Some((rc, _)) = rects(Kind::Start).into_iter().find(|(_, a)| *a == Act::App(s)) {
+                    app_menu(hw, s, (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
+                }
             }
         }
         WM_CHAR => {

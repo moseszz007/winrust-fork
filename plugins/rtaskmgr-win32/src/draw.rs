@@ -15,7 +15,7 @@ pub fn series_color(i: usize, dark: bool) -> Rgb {
 }
 
 /// График: сетка, заливка под линией и сама линия; самое новое значение — справа.
-pub fn draw_graph(g: &G, r: R, series: &[(&VecDeque<f32>, Rgb)], ymax: f32, grid: bool) {
+pub fn draw_graph(g: &G, r: R, series: &[(&VecDeque<f32>, Rgb)], ymax: f32, grid: bool, mouse: (i32, i32)) {
     let th = g.th;
     g.fill(r, th.bg.lerp(if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) }, 0.12));
     if grid {
@@ -48,6 +48,24 @@ pub fn draw_graph(g: &G, r: R, series: &[(&VecDeque<f32>, Rgb)], ymax: f32, grid
         if let Some(last) = pts.last() {
             let d = g.px(2.5).max(2);
             g.round(R::new(last.x - d, last.y - d, last.x + d, last.y + d), d, Some(*color), None);
+        }
+    }
+    if mouse.0 >= r.l && mouse.0 < r.r && mouse.1 >= r.t && mouse.1 <= r.b {
+        let step = r.w() as f32 / (CAP as f32 - 1.0);
+        let from_right = ((r.r - mouse.0) as f32 / step).round().max(0.0) as usize;
+        let x = r.r - (from_right as f32 * step).round() as i32;
+        g.vline(x, r.t + 1, r.b - 1, th.text.lerp(th.bg, 0.5));
+        for (data, color) in series {
+            let n = data.len();
+            if n == 0 {
+                continue;
+            }
+            let idx = n.saturating_sub(1).saturating_sub(from_right);
+            if let Some(&v) = data.get(idx) {
+                let y = r.b - 1 - ((v / ymax.max(0.001)).clamp(0.0, 1.0) * (r.h() - 2) as f32) as i32;
+                let d = g.px(2.5).max(2);
+                g.round(R::new(x - d, y - d, x + d, y + d), d, Some(*color), None);
+            }
         }
     }
     g.unclip();
@@ -325,7 +343,7 @@ impl App {
                 g.round(r.inset(g.px(2.0)), g.px(6.0), Some(if sel { th.sel } else { th.hover }), None);
             }
             let thumb = R::new(r.l + g.px(10.0), r.t + g.px(10.0), r.l + g.px(10.0) + g.px(72.0), r.b - g.px(10.0));
-            draw_graph(g, thumb, &it.graphs[0].series, it.graphs[0].ymax, false);
+            draw_graph(g, thumb, &it.graphs[0].series, it.graphs[0].ymax, false, (i32::MIN, i32::MIN));
             let tx = thumb.r + g.px(10.0);
             g.text(R::new(tx, r.t + g.px(10.0), r.r - g.px(6.0), r.t + g.px(30.0)), &it.title, Font::Ui, th.text);
             g.text(R::new(tx, r.t + g.px(30.0), r.r - g.px(6.0), r.t + g.px(48.0)), &it.line1, Font::Small, th.dim);
@@ -345,7 +363,7 @@ impl App {
         };
         let block_h = ((m.h() as f64 * frac) as i32).max(g.px(180.0));
         let block = R::new(m.l, m.t + g.px(56.0), m.r, m.t + g.px(56.0) + block_h);
-        self.draw_graph_block(g, it, block);
+        self.draw_graph_block(g, it, block, ui.mouse);
         g.text(R::new(m.l, block.b + g.px(2.0), m.l + g.px(200.0), block.b + g.px(20.0)), t!("60 секунд", "60 seconds", ja: "60 秒", pt: "60 segundos", zh: "60 秒"), Font::Small, th.dim);
         g.text_right(R::new(m.r - g.px(100.0), block.b + g.px(2.0), m.r, block.b + g.px(20.0)), "0", Font::Small, th.dim);
         let mut y = block.b + g.px(30.0);
@@ -388,13 +406,13 @@ impl App {
     }
 
     /// Графики страницы: один большой, два друг под другом или сетка 2×N.
-    fn draw_graph_block(&self, g: &G, it: &PerfItem, r: R) {
+    fn draw_graph_block(&self, g: &G, it: &PerfItem, r: R, mouse: (i32, i32)) {
         let gap = g.px(10.0);
         let one = |gs: &GraphSpec, rr: R| {
             let lab = g.px(18.0);
             g.text(R::new(rr.l, rr.t, rr.r - g.px(120.0), rr.t + lab), &gs.label, Font::Small, g.th.dim);
             g.text_right(R::new(rr.r - g.px(160.0), rr.t, rr.r, rr.t + lab), &gs.right, Font::Small, g.th.dim);
-            draw_graph(g, R::new(rr.l, rr.t + lab + g.px(2.0), rr.r, rr.b), &gs.series, gs.ymax, true);
+            draw_graph(g, R::new(rr.l, rr.t + lab + g.px(2.0), rr.r, rr.b), &gs.series, gs.ymax, true, mouse);
         };
         match it.layout {
             GLayout::Single => one(&it.graphs[0], r),

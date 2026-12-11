@@ -112,6 +112,12 @@ fn latest() -> Option<((u32, u32, u32), String)> {
 
 /// Checks upstream once a day (or now with `force`), downloads the portable exe and swaps it in when possible.
 pub(crate) fn check_update(force: bool) {
+    if std::env::var_os("ProgramFiles")
+        .map(|p| PathBuf::from(p).join(r"Arke\files-brand.txt"))
+        .is_some_and(|p| p.is_file())
+    {
+        return; // our branded build: the upstream exe would bring its own icon and name back
+    }
     std::thread::spawn(move || {
         let day = data("arke-check.txt");
         let today = day_of_today();

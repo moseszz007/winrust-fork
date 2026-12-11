@@ -248,6 +248,40 @@ pub fn remove_from_folder(path: &str) -> bool {
     removed
 }
 
+pub fn folders() -> Vec<Folder> {
+    load().pins.into_iter().filter_map(|p| match p {
+        PinnedEntry::Folder(f) => Some(f),
+        _ => None,
+    }).collect()
+}
+
+pub fn create_folder(base: &str) -> String {
+    let mut cfg = load();
+    let id = cfg.new_folder(base);
+    let _ = save(&cfg);
+    id
+}
+
+pub fn move_to_folder(path: &str, folder_id: &str) -> bool {
+    let mut cfg = load();
+    let ok = cfg.move_app_to_folder(path, folder_id);
+    if ok { let _ = save(&cfg); }
+    ok
+}
+
+pub fn set_category(path: &str, slug: Option<&str>) {
+    let mut cfg = load();
+    cfg.set_app_category(path, slug);
+    let _ = save(&cfg);
+}
+
+pub fn folder_of(path: &str) -> Option<String> {
+    load().pins.into_iter().find_map(|p| match p {
+        PinnedEntry::Folder(f) if f.apps.iter().any(|a| a.path.eq_ignore_ascii_case(path)) => Some(f.id),
+        _ => None,
+    })
+}
+
 /// The Start view last chosen by the user.
 pub fn view_categories() -> bool {
     load().categories.view == StartView::Categories
@@ -493,6 +527,55 @@ impl StartConfig {
         }
         removed
     }
+
+    pub fn new_folder(&mut self, base: &str) -> String {
+        let mut n = 1;
+        let id = loop {
+            let id = format!("folder-{n}");
+            if !self.pins.iter().any(|p| matches!(p, PinnedEntry::Folder(f) if f.id == id)) { break id; }
+            n += 1;
+        };
+        let mut name = if base.trim().is_empty() { "Папка".to_string() } else { base.trim().to_string() };
+        if self.pins.iter().any(|p| matches!(p, PinnedEntry::Folder(f) if f.name.eq_ignore_ascii_case(&name))) {
+            let mut k = 2;
+            loop {
+                let cand = format!("{name} {k}");
+                if !self.pins.iter().any(|p| matches!(p, PinnedEntry::Folder(f) if f.name.eq_ignore_ascii_case(&cand))) {
+                    name = cand;
+                    break;
+                }
+                k += 1;
+            }
+        }
+        self.pins.push(PinnedEntry::Folder(Folder { id: id.clone(), name, ..Default::default() }));
+        id
+    }
+
+    pub fn move_app_to_folder(&mut self, path: &str, folder_id: &str) -> bool {
+        if !self.pins.iter().any(|p| matches!(p, PinnedEntry::Folder(f) if f.id == folder_id)) { return false; }
+        self.pins.retain(|p| !matches!(p, PinnedEntry::App(a) if a.path.eq_ignore_ascii_case(path)));
+        for p in &mut self.pins {
+            if let PinnedEntry::Folder(f) = p {
+                f.apps.retain(|a| !a.path.eq_ignore_ascii_case(path));
+            }
+        }
+        for p in &mut self.pins {
+            if let PinnedEntry::Folder(f) = p {
+                if f.id == folder_id {
+                    f.apps.push(App { path: path.into(), ..Default::default() });
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn set_app_category(&mut self, path: &str, slug: Option<&str>) {
+        match slug {
+            Some(s) => { self.categories.overrides.insert(path.to_string(), s.to_string()); }
+            None => { self.categories.overrides.retain(|k, _| !k.eq_ignore_ascii_case(path)); }
+        }
+    }
 }
 
 fn normalize(cfg: &mut StartConfig) {
@@ -647,5 +730,24 @@ mod tests {
         assert!(cfg.remove_folder_app(r"c:\X\A.EXE"));
         match &cfg.pins[0] { PinnedEntry::Folder(f) => assert!(f.apps.is_empty()), _ => panic!() }
         assert!(!cfg.remove_folder_app(r"C:\x\a.exe"));
+    }
+
+    #[test]
+    fn move_app_into_new_folder() {
+        let mut cfg = StartConfig::default();
+        let id = cfg.new_folder("Папка");
+        assert!(cfg.move_app_to_folder(r"C:\x\a.exe", &id));
+        assert!(!cfg.app_pinned(r"C:\x\a.exe"));
+        let f = cfg.pins.iter().find_map(|p| match p { PinnedEntry::Folder(f) if f.id == id => Some(f), _ => None }).unwrap();
+        assert!(f.apps.iter().any(|a| a.path.eq_ignore_ascii_case(r"C:\x\a.exe")));
+    }
+
+    #[test]
+    fn category_override_round_trip() {
+        let mut cfg = StartConfig::default();
+        cfg.set_app_category(r"C:\x\a.exe", Some("dev"));
+        assert_eq!(cfg.categories.overrides.get(r"C:\x\a.exe").map(String::as_str), Some("dev"));
+        cfg.set_app_category(r"c:\X\A.EXE", None);
+        assert!(cfg.categories.overrides.is_empty());
     }
 }

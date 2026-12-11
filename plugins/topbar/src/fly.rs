@@ -2094,6 +2094,25 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
             AppendMenuW(m, MF_STRING, id, wide(label).as_ptr());
         }
     }
+    let folders = crate::start_menu::folders();
+    let move_sub = CreatePopupMenu();
+    for (k, f) in folders.iter().enumerate() {
+        AppendMenuW(move_sub, MF_STRING, 100 + k, wide(&f.name).as_ptr());
+    }
+    AppendMenuW(move_sub, MF_SEPARATOR, 0, null());
+    AppendMenuW(move_sub, MF_STRING, 198, wide(t!("Новая папка…", "New folder…", ja: "新しいフォルダー…", pt: "Nova pasta…", zh: "新建文件夹…")).as_ptr());
+    if crate::start_menu::folder_of(&path).is_some() {
+        AppendMenuW(move_sub, MF_STRING, 199, wide(t!("Без папки", "No folder", ja: "フォルダーなし", pt: "Sem pasta", zh: "无文件夹")).as_ptr());
+    }
+    AppendMenuW(m, MF_POPUP, move_sub as usize, wide(t!("Переместить в папку", "Move to folder", ja: "フォルダーへ移動", pt: "Mover para pasta", zh: "移动到文件夹")).as_ptr());
+
+    let cat_sub = CreatePopupMenu();
+    for (k, cat) in crate::categories::ALL.iter().enumerate() {
+        AppendMenuW(cat_sub, MF_STRING, 200 + k, wide(cat.title()).as_ptr());
+    }
+    AppendMenuW(cat_sub, MF_SEPARATOR, 0, null());
+    AppendMenuW(cat_sub, MF_STRING, 299, wide(t!("Авто", "Auto", ja: "自動", pt: "Automático", zh: "自动")).as_ptr());
+    AppendMenuW(m, MF_POPUP, cat_sub as usize, wide(t!("Категория", "Category", ja: "カテゴリ", pt: "Categoria", zh: "分类")).as_ptr());
     let mut pt = POINT { x, y };
     ClientToScreen(hw, &mut pt);
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
@@ -2120,6 +2139,43 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
             crate::refresh_buttons();
             crate::invalidate_bar();
             return; // stay open: the new button is right there on the bar
+        }
+        100..=197 => {
+            if let Some(f) = folders.get((cmd - 100) as usize) {
+                if crate::start_menu::move_to_folder(&path, &f.id) {
+                    pinned_load();
+                    InvalidateRect(hw, null(), 0);
+                }
+            }
+            return;
+        }
+        198 => {
+            let id = crate::start_menu::create_folder("Папка");
+            if crate::start_menu::move_to_folder(&path, &id) {
+                pinned_load();
+                InvalidateRect(hw, null(), 0);
+            }
+            return;
+        }
+        199 => {
+            crate::start_menu::remove_from_folder(&path);
+            pinned_load();
+            InvalidateRect(hw, null(), 0);
+            return;
+        }
+        200..=298 => {
+            if let Some(cat) = crate::categories::ALL.get((cmd - 200) as usize) {
+                crate::start_menu::set_category(&path, Some(cat.slug()));
+                cat_prefs_reload();
+                InvalidateRect(hw, null(), 0);
+            }
+            return;
+        }
+        299 => {
+            crate::start_menu::set_category(&path, None);
+            cat_prefs_reload();
+            InvalidateRect(hw, null(), 0);
+            return;
         }
         _ => return,
     }

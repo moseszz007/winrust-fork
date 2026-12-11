@@ -1,6 +1,7 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 use super::*;
+use crate::start_menu::{BottomBar, BuiltinCommand, CommandAction, PowerAction};
 use std::sync::Mutex;
 use std::{
     collections::HashMap,
@@ -43,7 +44,7 @@ enum Act {
     Recent(usize), // a recent document in the Recommended block
     SysIcon(usize), // a system place in Start's footer
     SysPlus,    // the + button that adds one
-    Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down
+    Power(PowerAction), // Start's footer buttons, from the config's bottom bar
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
@@ -234,7 +235,9 @@ fn rec_cell(i: usize, w: i32, ly: i32) -> RECT {
 
 /// Left edge of Start's footer buttons: the system places and the +, left of the four power buttons.
 fn footer_x(w: i32) -> i32 {
-    w - 16 - 4 * 44 - 10 - (sysicons::count() as i32 + 1) * 38
+    let n = powers().len() as i32;
+    let places = if bottom_cfg().system_places { sysicons::count() as i32 + 1 } else { 0 };
+    w - 16 - n * 44 - 10 - places * 38
 }
 
 /// The two view pills at the right of Start's "All apps" header: the A–Z list and the categories. 26 px tall, 168 wide.
@@ -392,20 +395,6 @@ pub fn load_apps() {
     *APPS.lock().unwrap() = v;
 }
 
-fn view_file() -> Option<std::path::PathBuf> {
-    std::env::var_os("APPDATA").map(|p| std::path::PathBuf::from(p).join("topbar-start-view.txt"))
-}
-
-/// The view the user last chose for Start: "categories", anything else (or no file) is the alphabetical list.
-fn saved_cats() -> bool {
-    view_file().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|s| s.trim() == "categories")
-}
-
-fn save_cats(on: bool) {
-    if let Some(p) = view_file() {
-        let _ = std::fs::write(p, if on { "categories" } else { "apps" });
-    }
-}
 
 /// Entries that belong to an app but are not apps: uninstallers of its Start folder, its documentation links and the
 /// like (some OEM tools ship Chinese uninstallers).
@@ -450,8 +439,51 @@ pub fn classify_report() -> String {
 const GROUP: &str = "group:";
 static OPEN_GROUP: Mutex<String> = Mutex::new(String::new());
 const CAT_PREFIX: &str = "cat:";
+const CALC_PREFIX: &str = "calc:"; // a synthetic Start row: the search's calculator result
+const CMD_PREFIX: &str = "cmd:"; // a synthetic Start row: a configured search command
 static OPEN_CAT: Mutex<Option<crate::categories::Cat>> = Mutex::new(None); // the category expanded in Start
 static CAT_CACHE: Mutex<Option<HashMap<Vec<u16>, crate::categories::Cat>>> = Mutex::new(None); // path → category
+static CAT_PREFS: Mutex<Option<crate::start_menu::CategoryPrefs>> = Mutex::new(None); // row order/hidden, reloaded when Start opens
+static POWERS: Mutex<Option<Vec<PowerAction>>> = Mutex::new(None); // footer power buttons, reloaded when Start opens
+static SEARCH: Mutex<Option<crate::start_menu::SearchSettings>> = Mutex::new(None); // calculator toggle and suggestion cap, reloaded when Start opens
+static BOTTOM: Mutex<Option<BottomBar>> = Mutex::new(None); // profile and system places, reloaded when Start opens
+
+fn bottom_cfg() -> BottomBar {
+    let mut g = BOTTOM.lock().unwrap();
+    g.get_or_insert_with(crate::start_menu::bottom_prefs).clone()
+}
+
+fn bottom_reload() {
+    *BOTTOM.lock().unwrap() = Some(crate::start_menu::bottom_prefs());
+}
+
+fn search_cfg() -> crate::start_menu::SearchSettings {
+    let mut g = SEARCH.lock().unwrap();
+    g.get_or_insert_with(crate::start_menu::search_prefs).clone()
+}
+
+fn search_reload() {
+    *SEARCH.lock().unwrap() = Some(crate::start_menu::search_prefs());
+}
+
+fn powers() -> Vec<PowerAction> {
+    let mut g = POWERS.lock().unwrap();
+    g.get_or_insert_with(crate::start_menu::power_actions).clone()
+}
+
+fn powers_reload() {
+    *POWERS.lock().unwrap() = Some(crate::start_menu::power_actions());
+}
+
+/// The category preferences for this opening: one JSON read when Start opens, not one per painted frame.
+fn cat_prefs() -> crate::start_menu::CategoryPrefs {
+    let mut g = CAT_PREFS.lock().unwrap();
+    g.get_or_insert_with(crate::start_menu::category_prefs).clone()
+}
+
+fn cat_prefs_reload() {
+    *CAT_PREFS.lock().unwrap() = Some(crate::start_menu::category_prefs());
+}
 
 /// Sorts like Explorer: locale-aware and with numbers in their natural order, so Russian folder names sit between the
 /// Latin ones instead of after them.
@@ -497,7 +529,7 @@ fn grouped(paths: &[String], first: Vec<usize>, open: &str) -> Vec<usize> {
     let pinned = v.len();
     // apps first, in alphabetical order; folders are a section of their own at the end instead of being mixed into the list
     for i in 0..paths.len() {
-        if v[..pinned].contains(&i) || paths[i].starts_with(GROUP) || paths[i].starts_with(CAT_PREFIX) || group_of(&paths[i]).is_some_and(has_row) {
+        if v[..pinned].contains(&i) || paths[i].starts_with(GROUP) || paths[i].starts_with(CAT_PREFIX) || paths[i].starts_with(CALC_PREFIX) || paths[i].starts_with(CMD_PREFIX) || group_of(&paths[i]).is_some_and(has_row) {
             continue;
         }
         v.push(i);
@@ -519,18 +551,24 @@ fn grouped(paths: &[String], first: Vec<usize>, open: &str) -> Vec<usize> {
 /// The category view: only the categories that have something in them, each followed by its apps while it is expanded.
 /// Pinned apps stay in the pinned grid, uninstallers stay out, folders are ignored (their apps are classified one by one).
 fn categories_list(apps: &[(String, Vec<u16>)], first: Vec<usize>) -> Vec<usize> {
-    use crate::categories::{Cat, ALL};
+    use crate::categories::Cat;
     let open = *OPEN_CAT.lock().unwrap();
+    let prefs = cat_prefs();
     let mut by: HashMap<Cat, Vec<usize>> = HashMap::new();
     for (i, (name, path)) in apps.iter().enumerate() {
         let p = wstr(path);
-        if first.contains(&i) || p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || is_noise(name) {
+        if first.contains(&i) || p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || p.starts_with(CALC_PREFIX) || p.starts_with(CMD_PREFIX) || is_noise(name) {
             continue;
         }
-        by.entry(cat_of(path, name)).or_default().push(i);
+        let cat = prefs
+            .overrides
+            .get(&p)
+            .and_then(|s| crate::categories::from_slug(s))
+            .unwrap_or_else(|| cat_of(path, name));
+        by.entry(cat).or_default().push(i);
     }
     let mut v = first;
-    for cat in ALL {
+    for cat in crate::categories::display_order(&prefs.order, &prefs.hidden) {
         let Some(ci) = apps.iter().position(|a| wstr(&a.1) == format!("{CAT_PREFIX}{}", cat.slug())) else { continue };
         let Some(members) = by.remove(&cat) else { continue };
         if members.is_empty() {
@@ -623,12 +661,8 @@ fn score(name: &str, q: &str) -> Option<u8> {
 
 static PINNED: Mutex<Vec<String>> = Mutex::new(Vec::new()); // paths of .lnk / .exe files, in the order they were added
 
-fn pin_file() -> PathBuf {
-    appdata_file("topbar-start.txt")
-}
-
 fn pinned_load() {
-    *PINNED.lock().unwrap() = std::fs::read_to_string(pin_file()).map(|s| s.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+    *PINNED.lock().unwrap() = crate::start_menu::pinned_paths();
 }
 
 pub(crate) fn wstr(w: &[u16]) -> String {
@@ -688,12 +722,8 @@ pub fn note(s: &str) {
 
 /// Adds the app to the Start panel, or removes it when it is already there.
 pub fn start_toggle(path: &str) {
-    let mut p = PINNED.lock().unwrap();
-    match p.iter().position(|x| x.eq_ignore_ascii_case(path)) {
-        Some(i) => drop(p.remove(i)),
-        None => p.push(path.to_string()),
-    }
-    let _ = std::fs::write(pin_file(), p.join("\n"));
+    crate::start_menu::toggle_pin(path);
+    *PINNED.lock().unwrap() = crate::start_menu::pinned_paths();
 }
 
 static EXE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -731,6 +761,48 @@ fn find_loose_exes(hw: HWND) {
             unsafe { InvalidateRect(hw as HWND, null(), 0) };
         }
     });
+}
+
+/// A synthetic list row for the typed expression: `= 4`, path `calc:4`. Reused across frames, never pinned.
+fn calc_row(q: &str) -> Option<usize> {
+    if !search_cfg().calculator {
+        return None;
+    }
+    let v = crate::calc::eval(q)?;
+    let value = crate::calc::pretty(v);
+    let path = wide(&format!("{CALC_PREFIX}{value}"));
+    let mut apps = APPS.lock().unwrap();
+    if let Some(i) = apps.iter().position(|a| a.1 == path) {
+        return Some(i);
+    }
+    apps.push((format!("= {value}"), path));
+    Some(apps.len() - 1)
+}
+
+/// Synthetic list rows for the enabled commands the query names, created once per command for this opening.
+fn command_rows(q: &str) -> Vec<usize> {
+    let prefs = search_cfg();
+    let hits = crate::start_menu::matching_commands(&prefs, q);
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    let mut apps = APPS.lock().unwrap();
+    let mut out: Vec<usize> = Vec::new();
+    for i in hits {
+        let c = &prefs.commands[i];
+        let path = wide(&format!("{CMD_PREFIX}{}", c.trigger));
+        let pos = if let Some(pos) = apps.iter().position(|a| a.1 == path) {
+            pos
+        } else {
+            let name = if c.title.is_empty() { c.trigger.clone() } else { c.title.clone() };
+            apps.push((name, path));
+            apps.len() - 1
+        };
+        if !out.contains(&pos) {
+            out.push(pos);
+        }
+    }
+    out
 }
 
 fn filtered() -> Vec<usize> {
@@ -782,7 +854,7 @@ fn filtered() -> Vec<usize> {
         .enumerate()
         .filter(|(_, a)| {
             let p = wstr(&a.1);
-            !p.starts_with(GROUP) && !p.starts_with(CAT_PREFIX)
+            !p.starts_with(GROUP) && !p.starts_with(CAT_PREFIX) && !p.starts_with(CALC_PREFIX) && !p.starts_with(CMD_PREFIX)
         })
         .filter_map(|(i, a)| {
             let path = wstr(&a.1);
@@ -794,7 +866,16 @@ fn filtered() -> Vec<usize> {
         })
         .collect();
     v.sort_unstable(); // best match, then most launched, then alphabetical (the list is sorted by name)
-    v.into_iter().map(|x| x.2).collect()
+    let ranked: Vec<usize> = v.into_iter().map(|x| x.2).collect();
+    drop(apps); // calc_row takes the APPS lock again
+    let mut out: Vec<usize> = Vec::new();
+    if let Some(row) = calc_row(&q) {
+        out.push(row);
+    }
+    out.extend(command_rows(&q));
+    out.extend(ranked);
+    out.truncate(search_cfg().max_suggestions.clamp(1, 16) as usize);
+    out
 }
 
 /// The built-in panel through the video driver (`\\.\LCD`, what Windows' own slider talks to): needs no admin rights and no
@@ -1319,11 +1400,17 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             if crate::opt(crate::Opt::NoStore) == 0 {
                 v.push((r(w - 96, 24, w - 64, 52), Act::Store)); // the bag, right of the search field
             }
-            v.extend((0..4u8).map(|i| (r(w - 16 - 4 * 44 + 44 * i as i32, h - 52, w - 16 - 4 * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(i))));
-            let n = sysicons::count() as i32;
-            let x0 = footer_x(w);
-            v.extend((0..n).map(|i| (r(x0 + 38 * i, h - 52, x0 + 38 * i + 34, h - 12), Act::SysIcon(i as usize))));
-            v.push((r(x0 + 38 * n, h - 52, x0 + 38 * n + 34, h - 12), Act::SysPlus));
+            let pw = powers();
+            let np = pw.len() as i32;
+            v.extend(pw.iter().enumerate().map(|(i, a)| {
+                (r(w - 16 - np * 44 + 44 * i as i32, h - 52, w - 16 - np * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(*a))
+            }));
+            if bottom_cfg().system_places {
+                let n = sysicons::count() as i32;
+                let x0 = footer_x(w);
+                v.extend((0..n).map(|i| (r(x0 + 38 * i, h - 52, x0 + 38 * i + 34, h - 12), Act::SysIcon(i as usize))));
+                v.push((r(x0 + 38 * n, h - 52, x0 + 38 * n + 34, h - 12), Act::SysPlus));
+            }
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
             v
         }
@@ -1606,9 +1693,13 @@ pub fn toggle(k: Kind) {
             Kind::Batteries => crate::wireless::forget(),
             Kind::Weather => CITY_EDIT.set(false),
             Kind::Start => {
-                CATS.set(saved_cats()); // the view the user left Start in
+                CATS.set(crate::start_menu::view_categories()); // the view the user left Start in
                 *OPEN_CAT.lock().unwrap() = None;
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
+                cat_prefs_reload(); // the category rows' order and hidden list may have changed on disk
+                powers_reload(); // the footer's buttons may have changed on disk
+                search_reload(); // the calculator toggle and the suggestion cap may have changed on disk
+                bottom_reload(); // the profile and the system places may have changed on disk
                 std::thread::spawn(load_apps); // apps installed since the last open show up (the panel repaints every second)
             }
             _ => {}
@@ -1683,6 +1774,34 @@ unsafe fn wifi_radio_wlan(on: bool) {
     });
 }
 
+/// Runs a configured search command. true = it was handled (the panel should close).
+unsafe fn run_command(trigger: &str) -> bool {
+    let prefs = search_cfg();
+    let Some(c) = prefs.commands.iter().find(|c| c.trigger.eq_ignore_ascii_case(trigger)) else {
+        return false;
+    };
+    match &c.action {
+        CommandAction::Run(line) => {
+            let _ = Command::new("cmd").args(["/C", line.as_str()]).creation_flags(NO_WINDOW).spawn();
+        }
+        CommandAction::Open(target) => {
+            open(&wide(target));
+        }
+        CommandAction::Builtin(b) => match b {
+            BuiltinCommand::Settings => open(&wide("ms-settings:")),
+            BuiltinCommand::TaskManager => open(&wide("taskmgr.exe")),
+            BuiltinCommand::RecycleBin => open(&wide("shell:RecycleBinFolder")),
+            BuiltinCommand::Lock => {
+                let _ = Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn();
+            }
+            BuiltinCommand::SignOut => {
+                let _ = Command::new("shutdown").args(["/l"]).creation_flags(NO_WINDOW).spawn();
+            }
+        },
+    }
+    true
+}
+
 /// Starts the i-th app of the filtered Start list and counts the launch (search ranks by it). false = no such row.
 unsafe fn launch(i: usize) -> bool {
     let Some(app) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).cloned()) else { return false };
@@ -1702,6 +1821,15 @@ unsafe fn launch(i: usize) -> bool {
         InvalidateRect(FH.get(), null(), 0);
         return false; // the panel stays: the apps unfold under the category
     }
+    if let Some(v) = wstr(&app.1).strip_prefix(CALC_PREFIX) {
+        let v = v.to_string();
+        unsafe { crate::hist::set_text(FH.get(), &v) };
+        return true; // the panel closes: the value is on the clipboard
+    }
+    if let Some(t) = wstr(&app.1).strip_prefix(CMD_PREFIX) {
+        let t = t.to_string();
+        return run_command(&t);
+    }
     if wstr(&app.1).starts_with("shell:") {
         bump_name(&app.0); // open() counts only .lnk files
     }
@@ -1714,7 +1842,7 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     let Some(lnk) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.1.clone())) else { return };
     let m = CreatePopupMenu();
     let path = wstr(&lnk);
-    if path.starts_with(GROUP) || path.starts_with(CAT_PREFIX) {
+    if path.starts_with(GROUP) || path.starts_with(CAT_PREFIX) || path.starts_with(CALC_PREFIX) || path.starts_with(CMD_PREFIX) {
         DestroyMenu(m);
         return;
     }
@@ -1933,7 +2061,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             let on = mode == 1;
             if CATS.get() != on {
                 CATS.set(on);
-                save_cats(on);
+                crate::start_menu::set_view_categories(on);
                 *OPEN_CAT.lock().unwrap() = None;
                 OPEN_GROUP.lock().unwrap().clear();
                 SEL.set(usize::MAX);
@@ -1960,24 +2088,28 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             sysicons::add_menu(FH.get());
         }
         Act::Power(p) => {
-            if p >= 2 && CONFIRM.get() != p as i32 {
+            let confirm = matches!(p, PowerAction::Restart | PowerAction::Shutdown);
+            if confirm && CONFIRM.get() != p as i32 {
                 CONFIRM.set(p as i32); // first click only arms it
                 return;
             }
             close();
             match p {
-                0 => {
+                PowerAction::Lock => {
                     let _ = Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn();
                 }
-                1 => {
+                PowerAction::Sleep => {
                     // on its own thread: the call returns only after wake-up
                     std::thread::spawn(|| sleep_now());
                 }
-                2 => {
+                PowerAction::Restart => {
                     let _ = Command::new("shutdown").args(["/r", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
                 }
-                _ => {
+                PowerAction::Shutdown => {
                     let _ = Command::new("shutdown").args(["/s", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
+                }
+                PowerAction::SignOut => {
+                    let _ = Command::new("shutdown").args(["/l"]).creation_flags(NO_WINDOW).spawn();
                 }
             }
         }
@@ -2772,7 +2904,13 @@ unsafe fn paint(hw: HWND, k: Kind) {
             } else {
                 HashMap::new()
             };
-            let icon_of_path = |p: &Vec<u16>| ICONS.with_borrow_mut(|m| *m.entry(p.clone()).or_insert_with(|| { let t = lnk_target(p); unsafe { lnk_icon(p, &t) } }));
+            let icon_of_path = |p: &Vec<u16>| ICONS.with_borrow_mut(|m| *m.entry(p.clone()).or_insert_with(|| {
+                if wstr(p).starts_with(CALC_PREFIX) || wstr(p).starts_with(CMD_PREFIX) {
+                    return null_mut();
+                }
+                let t = lnk_target(p);
+                unsafe { lnk_icon(p, &t) }
+            }));
             let letter = |idx: usize| f.get(idx).and_then(|&ai| apps.get(ai)).and_then(|a| a.0.chars().next()).map(|c| c.to_uppercase().next().unwrap_or(c));
             for (rc, a) in &rs {
                 match *a {
@@ -2856,6 +2994,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             SelectObject(dc, f_glyph);
                             text(dc, if folder == Some(OPEN_GROUP.lock().unwrap().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, RECT { left: ix, right: ix + sc(28), ..*rc }, pal().accent, DT_CENTER);
                             SelectObject(dc, f_txt);
+                        } else if path.starts_with(CALC_PREFIX) {
+                            SelectObject(dc, f_glyph);
+                            text(dc, "\u{E8EF}", RECT { left: ix, right: ix + sc(28), ..*rc }, pal().accent, DT_CENTER);
+                            SelectObject(dc, f_txt);
+                        } else if path.starts_with(CMD_PREFIX) {
+                            SelectObject(dc, f_glyph);
+                            text(dc, "\u{E756}", RECT { left: ix, right: ix + sc(28), ..*rc }, pal().accent, DT_CENTER);
+                            SelectObject(dc, f_txt);
                         } else if !ic.is_null() {
                             let sz = if in_cats { sc(20) } else { icon_px() };
                             DrawIconEx(dc, ix, (rc.top + rc.bottom - sz) / 2, ic, sz, sz, 0, null_mut(), DI_NORMAL);
@@ -2868,6 +3014,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         SelectObject(dc, f_small);
                         let kind = if sel && !q.is_empty() {
                             "Enter ↵".to_string()
+                        } else if let Some(t) = path.strip_prefix(CMD_PREFIX) {
+                            t.to_string()
                         } else if let Some(g) = folder {
                             let n = apps.iter().filter(|x| group_of(&wstr(&x.1)) == Some(g)).count();
                             tf!("{} прил.", "{} apps", ja: "{} 個", pt: "{} apps", zh: "{} 个", n)
@@ -2904,26 +3052,36 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let armed = CONFIRM.get() == p as i32;
                         glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
                         SelectObject(dc, f_glyph);
-                        text(dc, ["\u{E72E}", "\u{E708}", "\u{E777}", "\u{E7E8}"][p as usize], *rc, pal().text, DT_CENTER);
+                        let glyph = match p {
+                            PowerAction::Lock => "\u{E72E}",
+                            PowerAction::Sleep => "\u{E708}",
+                            PowerAction::Restart => "\u{E777}",
+                            PowerAction::Shutdown => "\u{E7E8}",
+                            PowerAction::SignOut => "\u{E77B}",
+                        };
+                        text(dc, glyph, *rc, pal().text, DT_CENTER);
                     }
                     _ => {}
                 }
             }
             // profile bar: avatar, name, and the note / "click again" hint in place of the name
-            let user = std::env::var("USERNAME").unwrap_or_default();
+            let prof = bottom_cfg().profile;
+            let user = prof.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default());
             let note = NOTE.with_borrow(|n| n.clone());
             let label = match CONFIRM.get() {
                 2 => t!("Нажмите ещё раз для перезагрузки", "Click again to restart", ja: "もう一度クリックで再起動", pt: "Clique de novo para reiniciar", zh: "再次点击以重启").to_string(),
                 3 => t!("Нажмите ещё раз для выключения", "Click again to shut down", ja: "もう一度クリックでシャットダウン", pt: "Clique de novo para desligar", zh: "再次点击以关机").to_string(),
-                _ if !note.is_empty() => note,
+                _ if !note.is_empty() => note.clone(),
                 _ => user,
             };
-            let av = RECT { left: sc(20), top: h - sc(47), right: sc(50), bottom: h - sc(17) };
-            fill(dc, av, mix(pal().bg, pal().text, 0.14), sc(30));
-            SelectObject(dc, f_glyph);
-            text(dc, "\u{E77B}", av, pal().text, DT_CENTER | DT_VCENTER);
-            SelectObject(dc, f_txt);
-            text(dc, &label, r(58, h - 52, footer_x(w) - 10, h - 12), pal().text, DT_LEFT | DT_VCENTER);
+            if prof.show || !note.is_empty() || CONFIRM.get() > 0 {
+                let av = RECT { left: sc(20), top: h - sc(47), right: sc(50), bottom: h - sc(17) };
+                fill(dc, av, mix(pal().bg, pal().text, 0.14), sc(30));
+                SelectObject(dc, f_glyph);
+                text(dc, "\u{E77B}", av, pal().text, DT_CENTER | DT_VCENTER);
+                SelectObject(dc, f_txt);
+                text(dc, &label, r(58, h - 52, footer_x(w) - 10, h - 12), pal().text, DT_LEFT | DT_VCENTER);
+            }
         }
     }
 
@@ -3033,7 +3191,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
                 (Kind::Start, Some((_, Act::SysIcon(i)))) => sysicons::menu(hw, i),
-                (Kind::Start, Some((_, Act::Power(2)))) => {
+                (Kind::Start, Some((_, Act::Power(PowerAction::Restart)))) => {
                     let mut at = POINT { x, y };
                     ClientToScreen(hw, &mut at);
                     crate::restart_menu(if vert() { at.y } else { at.x });

@@ -1,11 +1,13 @@
 //! Recent documents for Start's "Recommended" block: the shortcuts Windows itself keeps in %APPDATA%\Recent.
 use super::*;
 use super::fly::{APPS, wstr};
+use crate::start_menu::{RecommendedKind, RecommendedPrefs};
 
 #[derive(Clone)]
 pub struct Item {
     pub name: String,
     pub path: String,
+    pub kind: RecommendedKind,
 }
 
 thread_local! {
@@ -72,7 +74,7 @@ fn load() -> Vec<Item> {
             continue; // Office lock files and the like
         }
         seen.push(key);
-        out.push(Item { name, path: target });
+        out.push(Item { name, path: target, kind: RecommendedKind::File });
         if out.len() == 8 {
             break;
         }
@@ -80,7 +82,35 @@ fn load() -> Vec<Item> {
     if out.is_empty() {
         out = most_used();
     }
-    out
+    let prefs = crate::start_menu::recommended_prefs();
+    apply_prefs(out, &prefs)
+}
+
+/// Pinned recommendations first, then the recent list: deduped by path, filtered by kind, capped by `max_items`.
+fn apply_prefs(recent: Vec<Item>, prefs: &RecommendedPrefs) -> Vec<Item> {
+    let mut v: Vec<Item> = Vec::new();
+    for p in &prefs.pinned {
+        let show = match p.kind {
+            RecommendedKind::App => prefs.show_apps,
+            RecommendedKind::File => prefs.show_files,
+        };
+        if !show || p.target.is_empty() {
+            continue;
+        }
+        let name = if p.label.is_empty() { p.target.clone() } else { p.label.clone() };
+        v.push(Item { name, path: p.target.clone(), kind: p.kind.clone() });
+    }
+    for it in recent {
+        if !v.iter().any(|x| x.path.eq_ignore_ascii_case(&it.path)) {
+            v.push(it);
+        }
+    }
+    v.retain(|i| match i.kind {
+        RecommendedKind::App => prefs.show_apps,
+        RecommendedKind::File => prefs.show_files,
+    });
+    v.truncate(prefs.max_items.clamp(1, 8) as usize);
+    v
 }
 
 /// The apps launched most often, as stand-ins for recent documents: name and the shortcut's path.
@@ -108,7 +138,35 @@ fn most_used() -> Vec<Item> {
         if out.iter().any(|i| i.path.eq_ignore_ascii_case(&wstr(path))) || super::fly::start_pinned(&wstr(path)) {
             continue;
         }
-        out.push(Item { name: name.clone(), path: wstr(path) });
+        out.push(Item { name: name.clone(), path: wstr(path), kind: RecommendedKind::App });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::start_menu::{RecommendedItem, RecommendedPrefs};
+
+    #[test]
+    fn prefs_pin_dedupe_filter_and_cap() {
+        let mut prefs = RecommendedPrefs::default();
+        prefs.show_files = false;
+        prefs.max_items = 2;
+        prefs.pinned = vec![RecommendedItem {
+            kind: RecommendedKind::App,
+            target: "a.exe".into(),
+            label: "A".into(),
+            ..Default::default()
+        }];
+        let recent = vec![
+            Item { name: "f1".into(), path: "f1.txt".into(), kind: RecommendedKind::File },
+            Item { name: "a".into(), path: "A.EXE".into(), kind: RecommendedKind::App },
+            Item { name: "b".into(), path: "b.exe".into(), kind: RecommendedKind::App },
+        ];
+        let out = apply_prefs(recent, &prefs);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].name, "A");
+        assert_eq!(out[1].name, "b");
+    }
 }

@@ -579,6 +579,25 @@ pub fn from_slug(slug: &str) -> Option<Cat> {
     ALL.iter().copied().find(|c| c.slug() == slug)
 }
 
+/// The category rows for the user's preferences: slugs in `order` first, the rest of `ALL` after them, minus `hidden`.
+pub fn display_order(order: &[String], hidden: &std::collections::BTreeSet<String>) -> Vec<Cat> {
+    let mut v: Vec<Cat> = Vec::new();
+    for slug in order {
+        if let Some(c) = from_slug(slug) {
+            if !v.contains(&c) {
+                v.push(c);
+            }
+        }
+    }
+    for c in ALL {
+        if !v.contains(&c) {
+            v.push(c);
+        }
+    }
+    v.retain(|c| !hidden.contains(c.slug()));
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,5 +656,17 @@ mod tests {
             assert_eq!(from_slug(c.slug()), Some(c));
         }
         assert_eq!(from_slug("nope"), None);
+    }
+
+    #[test]
+    fn display_order_follows_the_user_prefs() {
+        let order = vec!["dev".to_string(), "games".to_string(), "nope".to_string()];
+        let hidden = std::collections::BTreeSet::from(["system".to_string()]);
+        let v = display_order(&order, &hidden);
+        assert_eq!(v[0], Cat::Dev);
+        assert_eq!(v[1], Cat::Games);
+        assert!(!v.contains(&Cat::System));
+        assert_eq!(v.len(), 8);
+        assert_eq!(*v.last().unwrap(), Cat::Other);
     }
 }

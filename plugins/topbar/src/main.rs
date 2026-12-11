@@ -42,6 +42,8 @@ mod wireless; // battery chips of BatteryHub's devices
 mod categories; // Start's categories: which known program belongs where
 mod thumbs;
 mod wmi;
+#[allow(dead_code)] mod start_menu;
+mod calc;
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
 use windows::{
     Win32::{

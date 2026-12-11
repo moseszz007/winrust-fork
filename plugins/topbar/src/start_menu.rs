@@ -1,0 +1,496 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+pub const CONFIG_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PinnedEntry {
+    App(App),
+    Folder(Folder),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct App {
+    pub path: String,
+    pub label: Option<String>,
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub apps: Vec<App>,
+    pub open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecommendedKind { App, File }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecommendedStatus {
+    RecentlyLaunched,
+    FrequentlyUsed,
+    JustNow,
+    MinutesAgo(u32),
+    HoursAgo(u32),
+    Yesterday,
+    DaysAgo(u32),
+    Custom(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecommendedItem {
+    pub kind: RecommendedKind,
+    pub target: String,
+    pub label: String,
+    pub status: RecommendedStatus,
+    pub last_used: Option<u64>,
+}
+impl Default for RecommendedItem {
+    fn default() -> Self {
+        Self { kind: RecommendedKind::App, target: String::new(), label: String::new(), status: RecommendedStatus::RecentlyLaunched, last_used: None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecommendedPrefs {
+    pub max_items: u8,
+    pub show_apps: bool,
+    pub show_files: bool,
+    pub pinned: Vec<RecommendedItem>,
+}
+impl Default for RecommendedPrefs {
+    fn default() -> Self { Self { max_items: 6, show_apps: true, show_files: true, pinned: Vec::new() } }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartView { Az, Categories }
+impl Default for StartView { fn default() -> Self { Self::Az } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexMode { Auto, Letters, LettersDigits }
+impl Default for IndexMode { fn default() -> Self { Self::Auto } }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CategoryPrefs {
+    pub view: StartView,
+    pub quick_index: bool,
+    pub index_mode: IndexMode,
+    pub order: Vec<String>,
+    pub hidden: BTreeSet<String>,
+    pub overrides: BTreeMap<String, String>,
+}
+impl Default for CategoryPrefs {
+    fn default() -> Self { Self { view: StartView::Az, quick_index: true, index_mode: IndexMode::Auto, order: Vec::new(), hidden: BTreeSet::new(), overrides: BTreeMap::new() } }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Profile {
+    pub show: bool,
+    pub name: Option<String>,
+    pub avatar: Option<String>,
+}
+impl Default for Profile { fn default() -> Self { Self { show: true, name: None, avatar: None } } }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BottomShortcut {
+    pub id: String,
+    pub target: String,
+    pub label: String,
+    pub icon: Option<String>,
+    pub args: Option<String>,
+}
+impl Default for BottomShortcut {
+    fn default() -> Self { Self { id: String::new(), target: String::new(), label: String::new(), icon: None, args: None } }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerAction { Lock, Sleep, Restart, Shutdown, SignOut }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BottomBar {
+    pub profile: Profile,
+    pub shortcuts: Vec<BottomShortcut>,
+    pub power: Vec<PowerAction>,
+    pub system_places: bool,
+}
+impl Default for BottomBar {
+    fn default() -> Self {
+        Self { profile: Profile::default(), shortcuts: Vec::new(), power: vec![PowerAction::Lock, PowerAction::Sleep, PowerAction::Restart, PowerAction::Shutdown], system_places: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuiltinCommand { Settings, TaskManager, RecycleBin, Lock, SignOut }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandAction {
+    Run(String),
+    Open(String),
+    Builtin(BuiltinCommand),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SearchCommand {
+    pub trigger: String,
+    pub title: String,
+    pub description: String,
+    pub action: CommandAction,
+    pub hint: Option<String>,
+    pub enabled: bool,
+}
+impl Default for SearchCommand {
+    fn default() -> Self {
+        Self { trigger: String::new(), title: String::new(), description: String::new(), action: CommandAction::Builtin(BuiltinCommand::Settings), hint: None, enabled: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SearchSettings {
+    pub commands: Vec<SearchCommand>,
+    pub calculator: bool,
+    pub max_suggestions: u8,
+}
+impl Default for SearchSettings {
+    fn default() -> Self { Self { commands: Vec::new(), calculator: true, max_suggestions: 8 } }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StartConfig {
+    pub version: u32,
+    pub pins: Vec<PinnedEntry>,
+    pub recommended: RecommendedPrefs,
+    pub categories: CategoryPrefs,
+    pub bottom: BottomBar,
+    pub search: SearchSettings,
+}
+impl Default for StartConfig {
+    fn default() -> Self {
+        Self { version: CONFIG_VERSION, pins: Vec::new(), recommended: RecommendedPrefs::default(), categories: CategoryPrefs::default(), bottom: BottomBar::default(), search: SearchSettings::default() }
+    }
+}
+
+pub fn config_path() -> PathBuf { crate::appdata_file("topbar-start.json") }
+
+/// Pins kept in the config, in order (top-level apps only for now).
+pub fn pinned_paths() -> Vec<String> {
+    load().pinned_app_paths()
+}
+
+/// Adds or removes a top-level pin and saves the config. true = it was added.
+pub fn toggle_pin(path: &str) -> bool {
+    let mut cfg = load();
+    let added = cfg.toggle_app(path);
+    let _ = save(&cfg);
+    added
+}
+
+/// The Start view last chosen by the user.
+pub fn view_categories() -> bool {
+    load().categories.view == StartView::Categories
+}
+
+pub fn set_view_categories(on: bool) {
+    let mut cfg = load();
+    let v = if on { StartView::Categories } else { StartView::Az };
+    if cfg.categories.view != v {
+        cfg.categories.view = v;
+        let _ = save(&cfg);
+    }
+}
+
+/// The category view's preferences: row order, hidden slugs and per-app overrides.
+pub fn category_prefs() -> CategoryPrefs {
+    load().categories
+}
+
+/// The "Recommended" block's preferences: pinned items, kind filters and the item cap.
+pub fn recommended_prefs() -> RecommendedPrefs {
+    load().recommended
+}
+
+/// The footer's power buttons, deduped and never empty: an empty list falls back to the default four.
+pub fn power_actions() -> Vec<PowerAction> {
+    normalize_power(load().bottom.power)
+}
+
+fn normalize_power(v: Vec<PowerAction>) -> Vec<PowerAction> {
+    let mut out: Vec<PowerAction> = Vec::new();
+    for p in v {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    if out.is_empty() {
+        out = BottomBar::default().power;
+    }
+    out
+}
+
+/// The footer's profile and system-place preferences.
+pub fn bottom_prefs() -> BottomBar {
+    load().bottom
+}
+
+/// The search box's preferences: calculator toggle, suggestion cap and command list.
+pub fn search_prefs() -> SearchSettings {
+    load().search
+}
+
+/// Indices of enabled commands the typed query names. A trigger that starts with the query (">se" finds ">settings")
+/// or a query that starts with the trigger (">settings now") matches; a bare ">" lists every ">"-triggered command.
+pub fn matching_commands(prefs: &SearchSettings, query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (i, c) in prefs.commands.iter().enumerate() {
+        if !c.enabled {
+            continue;
+        }
+        let t = c.trigger.trim().to_lowercase();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with(&q) || q.starts_with(&t) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// rs-launcher still appends to topbar-start.txt from another process: merge lines the JSON lacks (case-insensitive).
+fn merge_legacy_paths(cfg: &mut StartConfig, start: &str) -> bool {
+    let mut added = false;
+    for line in start.lines() {
+        let line = line.trim();
+        if line.is_empty() || cfg.app_pinned(line) {
+            continue;
+        }
+        cfg.pins.push(PinnedEntry::App(App { path: line.to_string(), ..Default::default() }));
+        added = true;
+    }
+    added
+}
+
+pub fn load() -> StartConfig {
+    let path = config_path();
+    if path.exists() {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            match serde_json::from_str::<StartConfig>(&text) {
+                Ok(mut cfg) => {
+                    let start = std::fs::read_to_string(crate::appdata_file("topbar-start.txt")).unwrap_or_default();
+                    let merged = merge_legacy_paths(&mut cfg, &start);
+                    normalize(&mut cfg);
+                    if merged {
+                        let _ = save(&cfg);
+                    }
+                    return cfg;
+                }
+                Err(_) => {
+                    let bad = path.with_extension("json.bad");
+                    let _ = std::fs::copy(&path, &bad);
+                }
+            }
+        }
+    }
+    let start = std::fs::read_to_string(crate::appdata_file("topbar-start.txt")).unwrap_or_default();
+    let view = std::fs::read_to_string(crate::appdata_file("topbar-start-view.txt")).unwrap_or_default();
+    let cfg = parse_legacy(&start, &view);
+    let _ = save(&cfg);
+    cfg
+}
+
+pub fn parse_legacy(start: &str, view: &str) -> StartConfig {
+    let mut cfg = StartConfig::default();
+    cfg.version = CONFIG_VERSION;
+    let mut seen: Vec<String> = Vec::new();
+    for line in start.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if seen.iter().any(|s| s.eq_ignore_ascii_case(line)) {
+            continue;
+        }
+        seen.push(line.to_string());
+        cfg.pins.push(PinnedEntry::App(App { path: line.to_string(), ..Default::default() }));
+    }
+    if view.trim().eq_ignore_ascii_case("categories") {
+        cfg.categories.view = StartView::Categories;
+    }
+    cfg
+}
+
+pub fn save(cfg: &StartConfig) -> std::io::Result<()> {
+    let path: &Path = &config_path();
+    let tmp = path.with_extension("json.tmp");
+    let data = serde_json::to_vec_pretty(cfg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(&tmp, &data)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(path)?;
+            std::fs::rename(&tmp, path)?;
+        }
+        Err(e) => return Err(e),
+    }
+    // keep the launcher's list and the legacy view file in step: rs-launcher writes the .txt directly
+    let _ = std::fs::write(crate::appdata_file("topbar-start.txt"), cfg.pinned_app_paths().join("\n"));
+    let view = if cfg.categories.view == StartView::Categories { "categories" } else { "apps" };
+    let _ = std::fs::write(crate::appdata_file("topbar-start-view.txt"), view);
+    Ok(())
+}
+
+impl StartConfig {
+    pub fn pinned_app_paths(&self) -> Vec<String> {
+        self.pins
+            .iter()
+            .filter_map(|p| match p {
+                PinnedEntry::App(a) => Some(a.path.clone()),
+                PinnedEntry::Folder(_) => None,
+            })
+            .collect()
+    }
+
+    pub fn app_pinned(&self, path: &str) -> bool {
+        self.pins.iter().any(|p| matches!(p, PinnedEntry::App(a) if a.path.eq_ignore_ascii_case(path)))
+    }
+
+    pub fn toggle_app(&mut self, path: &str) -> bool {
+        if let Some(i) = self.pins.iter().position(|p| matches!(p, PinnedEntry::App(a) if a.path.eq_ignore_ascii_case(path))) {
+            self.pins.remove(i);
+            false
+        } else {
+            self.pins.push(PinnedEntry::App(App { path: path.into(), ..Default::default() }));
+            true
+        }
+    }
+}
+
+fn normalize(cfg: &mut StartConfig) {
+    if cfg.version == 0 {
+        cfg.version = CONFIG_VERSION;
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    cfg.pins.retain(|p| match p {
+        PinnedEntry::App(a) => seen.insert(a.path.to_lowercase()),
+        PinnedEntry::Folder(_) => true,
+    });
+    cfg.recommended.max_items = cfg.recommended.max_items.clamp(1, 8);
+    cfg.search.max_suggestions = cfg.search.max_suggestions.clamp(1, 16);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_json_uses_defaults() {
+        let cfg: StartConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg.version, CONFIG_VERSION);
+        assert_eq!(cfg.categories.view, StartView::Az);
+        assert_eq!(cfg.bottom.power, [PowerAction::Lock, PowerAction::Sleep, PowerAction::Restart, PowerAction::Shutdown]);
+        assert!(cfg.search.calculator);
+    }
+
+    #[test]
+    fn legacy_lines_become_apps() {
+        let cfg = parse_legacy("a.lnk\nB.lnk\na.lnk\n", "categories");
+        assert_eq!(cfg.pins.len(), 2);
+        assert_eq!(cfg.categories.view, StartView::Categories);
+        assert_eq!(cfg.pinned_app_paths().len(), 2);
+    }
+
+    #[test]
+    fn folder_round_trip() {
+        let mut cfg = StartConfig::default();
+        cfg.pins.push(PinnedEntry::Folder(Folder {
+            name: "Rust".into(),
+            apps: vec![App { path: "rust.lnk".into(), ..Default::default() }],
+            ..Default::default()
+        }));
+        cfg.recommended.pinned.push(RecommendedItem {
+            kind: RecommendedKind::File,
+            target: "r.txt".into(),
+            label: "r".into(),
+            status: RecommendedStatus::MinutesAgo(10),
+            last_used: Some(1),
+        });
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: StartConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(cfg, back);
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let cfg: StartConfig = serde_json::from_str("{\"pins\": [], \"surprise\": 1}").unwrap();
+        assert!(cfg.pins.is_empty());
+    }
+
+    #[test]
+    fn toggle_app_adds_and_removes() {
+        let mut cfg = StartConfig::default();
+        assert!(cfg.toggle_app("x.lnk"));
+        assert!(cfg.app_pinned("x.lnk"));
+        assert!(!cfg.toggle_app("x.lnk"));
+        assert!(!cfg.app_pinned("x.lnk"));
+    }
+
+    #[test]
+    fn legacy_txt_merges_without_duplicates() {
+        let mut cfg = StartConfig::default();
+        cfg.pins.push(PinnedEntry::App(App { path: "A.lnk".into(), ..Default::default() }));
+        assert!(merge_legacy_paths(&mut cfg, "a.lnk\nB.lnk\n"));
+        assert_eq!(cfg.pinned_app_paths(), vec!["A.lnk".to_string(), "B.lnk".to_string()]);
+        assert!(!merge_legacy_paths(&mut cfg, "A.lnk\nb.lnk\n"));
+    }
+
+    #[test]
+    fn power_actions_are_deduped_and_never_empty() {
+        assert_eq!(
+            normalize_power(vec![PowerAction::SignOut, PowerAction::Lock, PowerAction::SignOut]),
+            vec![PowerAction::SignOut, PowerAction::Lock]
+        );
+        assert_eq!(normalize_power(Vec::new()), BottomBar::default().power);
+    }
+
+    #[test]
+    fn commands_match_by_trigger_prefix() {
+        let mut s = SearchSettings::default();
+        s.commands = vec![
+            SearchCommand { trigger: ">set".into(), title: "Settings".into(), ..Default::default() },
+            SearchCommand { trigger: ">tm".into(), title: "Task Manager".into(), ..Default::default() },
+            SearchCommand { trigger: ">off".into(), title: "Off".into(), enabled: false, ..Default::default() },
+        ];
+        assert_eq!(matching_commands(&s, ">se"), vec![0]);
+        assert_eq!(matching_commands(&s, ">set now"), vec![0]);
+        assert_eq!(matching_commands(&s, ">"), vec![0, 1]);
+        assert!(matching_commands(&s, "set").is_empty());
+        assert!(matching_commands(&s, ">off").is_empty());
+    }
+}

@@ -282,6 +282,26 @@ pub fn matching_commands(prefs: &SearchSettings, query: &str) -> Vec<usize> {
     out
 }
 
+/// The quick-index rail's letters for names in list order: one entry per leading character present.
+/// `LettersDigits` folds names that start with a digit into '#'; `Auto` and `Letters` skip them.
+pub fn index_letters(names: &[&str], mode: IndexMode) -> Vec<char> {
+    let mut out: Vec<char> = Vec::new();
+    for name in names {
+        let Some(first) = name.trim_start().chars().next() else { continue };
+        let c = if first.is_ascii_digit() {
+            if mode == IndexMode::LettersDigits { '#' } else { continue }
+        } else if first.is_alphabetic() {
+            first.to_uppercase().next().unwrap_or(first)
+        } else {
+            continue;
+        };
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// rs-launcher still appends to topbar-start.txt from another process: merge lines the JSON lacks (case-insensitive).
 fn merge_legacy_paths(cfg: &mut StartConfig, start: &str) -> bool {
     let mut added = false;
@@ -492,5 +512,13 @@ mod tests {
         assert_eq!(matching_commands(&s, ">"), vec![0, 1]);
         assert!(matching_commands(&s, "set").is_empty());
         assert!(matching_commands(&s, ">off").is_empty());
+    }
+
+    #[test]
+    fn index_letters_follow_the_mode() {
+        let names = ["AIMP", "Calc", "7-Zip", "Блокнот", "-x"];
+        assert_eq!(index_letters(&names, IndexMode::Auto), vec!['A', 'C', 'Б']);
+        assert_eq!(index_letters(&names, IndexMode::Letters), vec!['A', 'C', 'Б']);
+        assert_eq!(index_letters(&names, IndexMode::LettersDigits), vec!['A', 'C', '#', 'Б']);
     }
 }

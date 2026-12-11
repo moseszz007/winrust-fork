@@ -45,6 +45,7 @@ enum Act {
     SysIcon(usize), // a system place in Start's footer
     SysPlus,    // the + button that adds one
     Power(PowerAction), // Start's footer buttons, from the config's bottom bar
+    Letter(char), // the quick-index rail: jump to the first app starting with this letter
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
@@ -1412,6 +1413,33 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.push((r(x0 + 38 * n, h - 52, x0 + 38 * n + 34, h - 12), Act::SysPlus));
             }
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
+            if QUERY.with_borrow(|q| q.is_empty()) && !CATS.get() {
+                let prefs = cat_prefs();
+                if prefs.quick_index {
+                    let apps = APPS.lock().unwrap();
+                    let mut names: Vec<String> = Vec::new();
+                    for &ai in f.iter().skip(pins) {
+                        let Some(a) = apps.get(ai) else { continue };
+                        let p = wstr(&a.1);
+                        if p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || p.starts_with(CMD_PREFIX) || p.starts_with(CALC_PREFIX) {
+                            continue;
+                        }
+                        names.push(a.0.clone());
+                    }
+                    drop(apps);
+                    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let letters = crate::start_menu::index_letters(&refs, prefs.index_mode);
+                    if !letters.is_empty() && letters.len() <= rows as usize {
+                        let (x0, x1) = (w - 24, w - 6);
+                        let top = ly + 4;
+                        let cell = ((rows * 40 - 8) / letters.len() as i32).max(12);
+                        for (i, &c) in letters.iter().enumerate() {
+                            let y = top + i as i32 * cell;
+                            v.push((r(x0, y, x1, y + cell), Act::Letter(c)));
+                        }
+                    }
+                }
+            }
             v
         }
     }
@@ -2111,6 +2139,24 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 PowerAction::SignOut => {
                     let _ = Command::new("shutdown").args(["/l"]).creation_flags(NO_WINDOW).spawn();
                 }
+            }
+        }
+        Act::Letter(c) => {
+            let f = filtered();
+            let (sw, sh) = size(Kind::Start);
+            let StartLayout { pins, .. } = start_layout(&f, sw, sh);
+            let prefs = cat_prefs();
+            let apps = APPS.lock().unwrap();
+            let hit = f.iter().skip(pins).position(|&ai| {
+                apps.get(ai).is_some_and(|a| {
+                    crate::start_menu::index_letters(&[a.0.as_str()], prefs.index_mode).first() == Some(&c)
+                })
+            });
+            drop(apps);
+            if let Some(pos) = hit {
+                SCROLL.set(pos);
+                SEL.set(usize::MAX);
+                InvalidateRect(FH.get(), null(), 0);
             }
         }
     }
@@ -3060,6 +3106,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             PowerAction::SignOut => "\u{E77B}",
                         };
                         text(dc, glyph, *rc, pal().text, DT_CENTER);
+                    }
+                    Act::Letter(c) => {
+                        SelectObject(dc, f_label);
+                        text(dc, &c.to_string(), *rc, pal().dim, DT_CENTER | DT_VCENTER);
+                        SelectObject(dc, f_txt);
                     }
                     _ => {}
                 }

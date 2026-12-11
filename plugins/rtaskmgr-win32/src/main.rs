@@ -30,6 +30,8 @@ use std::{
 use ui::*;
 use winapi::um::winuser::*;
 
+pub const FIRST_TICK: u32 = WM_APP + 19; // posted after the window is shown: the first full refresh must not delay the reveal
+
 /// Самопроверка ETW: сессия + трафик через localhost + чтение счётчиков своего процесса. Результат — в файл.
 fn net_selftest(out: &str) {
     use std::io::{Read, Write};
@@ -197,6 +199,7 @@ fn main() {
 
     let ui = Ui {
         page,
+        loading: true,
         nav_open: false,
         th: theme(true),
         rows: vec![],
@@ -238,7 +241,6 @@ fn main() {
             _ => {}
         }
     }
-    app.tick();
 
     // горячая клавиша Ctrl+Alt+T
     let hwnd = app.win.handle.hwnd().unwrap();
@@ -305,6 +307,12 @@ fn main() {
             },
             WM_HOTKEY if w == 1 => {
                 a.show_window();
+                Some(0)
+            }
+            FIRST_TICK => {
+                a.tick();
+                a.ui.borrow_mut().loading = false;
+                a.invalidate();
                 Some(0)
             }
             _ => None,

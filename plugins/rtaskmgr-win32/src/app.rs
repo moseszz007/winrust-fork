@@ -63,6 +63,7 @@ pub struct Lay {
 
 pub struct Ui {
     pub page: Page,
+    pub loading: bool,
     pub nav_open: bool,
     pub th: Theme,
     pub rows: Vec<Row>,
@@ -1300,9 +1301,13 @@ impl App {
                 winrust_common::fg::force(h as _);
             }
         }
-        // up to 5 s old from the tray: fresh numbers right away
+        // refresh after the window is on screen: the reveal must not wait for sysinfo/PDH/ETW
         self.last_tick.set(Instant::now());
-        self.tick();
+        if let Some(h) = self.win.handle.hwnd() {
+            unsafe {
+                winapi::um::winuser::PostMessageW(h, crate::FIRST_TICK, 0, 0);
+            }
+        }
     }
 
     /// The first close: keep running in the tray, or quit? `None` = cancelled, the window stays.

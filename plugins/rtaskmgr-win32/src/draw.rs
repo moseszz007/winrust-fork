@@ -407,6 +407,9 @@ impl App {
     // ---------------- подсказка и уведомление ----------------
     pub fn draw_overlay(&self, g: &G, ui: &Ui, client: R) {
         let th = g.th;
+        if ui.loading && ui.rows.is_empty() {
+            g.text_center(client, t!("Загрузка…", "Loading…", ja: "読み込み中…", pt: "Carregando…", zh: "正在加载…"), Font::Ui, th.dim);
+        }
         if let Some((text, (mx, my))) = &ui.tip {
             let w = g.px(430.0);
             let h = g.wrap_h(text, Font::Small, w - g.px(24.0)) + g.px(20.0);

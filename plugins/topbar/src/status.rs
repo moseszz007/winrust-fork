@@ -43,6 +43,19 @@ pub(crate) unsafe fn set_volume(v: i32) {
     }
 }
 
+/// The master volume and mute state of the default output.
+pub(crate) unsafe fn master() -> Option<(i32, bool)> {
+    let e = endpoint()?;
+    read_vol(&e)
+}
+
+/// Mutes or unmutes the default output.
+pub(crate) unsafe fn set_mute(m: bool) {
+    if let Some(e) = endpoint() {
+        let _ = e.SetMute(m, std::ptr::null());
+    }
+}
+
 pub(crate) unsafe fn add_volume(delta: i32) {
     if let Some(e) = endpoint() {
         let from = read_vol(&e).map_or(VOL.get().0, |v| v.0); // this device's own level, not the last poll's

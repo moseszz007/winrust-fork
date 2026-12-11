@@ -1334,7 +1334,7 @@ fn icon_px() -> i32 {
 
 /// Icon of a file, shortcut (its target's icon, no arrow) or shell item ("shell:AppsFolder\<app id>") rendered by the
 /// shell at exactly `px` pixels, the way Explorer gets its icons. Null if the shell has none.
-unsafe fn item_icon(path: &str, px: i32) -> HICON {
+pub(crate) unsafe fn item_icon(path: &str, px: i32) -> HICON {
     use windows::Win32::{
         Foundation::SIZE,
         UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY},

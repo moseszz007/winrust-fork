@@ -17,6 +17,7 @@ pub enum Kind {
     Start,
     Menu, // right-click menu of the bar
     Audio, // output devices, opened from Quick Settings
+    Mixer, // per-app volume mixer
     Batteries, // BatteryHub's wireless device levels
     Weather, // the detailed forecast, opened from the weather chip
 }
@@ -24,6 +25,13 @@ pub enum Kind {
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     VolSlide,
+    Mixer, // open the volume mixer from Quick Settings
+    MixerPin,
+    MixerClose,
+    MixerMasterSlide,
+    MixerMasterMute,
+    MixerSlide(usize),
+    MixerMute(usize),
     BrightSlide,
     Mute,
     WifiSwitch,
@@ -268,6 +276,11 @@ thread_local! {
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
     static START_ICONS: RefCell<HashMap<(Vec<u16>, i32), HICON>> = RefCell::new(HashMap::new()); // the pinned tiles, by path and drawn size
     static SEL: Cell<usize> = const { Cell::new(usize::MAX) }; // Start: the row Enter opens (arrow keys move it)
+    static MIX_SCROLL: Cell<usize> = const { Cell::new(0) };
+    static MIX_PIN: Cell<bool> = const { Cell::new(false) };
+    static MIX_MASTER: Cell<(i32, bool)> = const { Cell::new((-1, false)) };
+    static MIX_DRAG: Cell<Option<(u32, RECT)>> = const { Cell::new(None) };
+    static MIX_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new());
     static KNAV: Cell<bool> = const { Cell::new(false) }; // the selection was moved by the keyboard: draw the focus ring
     static CATS: Cell<bool> = const { Cell::new(false) }; // Start lists categories instead of the A–Z list
     static START_H: Cell<i32> = const { Cell::new(720) }; // Start's height for this screen, set when it opens
@@ -664,6 +677,10 @@ fn score(name: &str, q: &str) -> Option<u8> {
 // ---------- apps pinned to the Start panel (empty at first; added from right-click menus) ----------
 
 static PINNED: Mutex<Vec<String>> = Mutex::new(Vec::new()); // paths of .lnk / .exe files, in the order they were added
+
+static MIX_SESS: Mutex<Vec<crate::audio::AppSession>> = Mutex::new(Vec::new()); // rows of the open mixer
+const MIX_ROWS: usize = 6;
+const MIX_ROW_H: i32 = 54;
 
 fn pinned_load() {
     *PINNED.lock().unwrap() = crate::start_menu::pinned_paths();
@@ -1170,6 +1187,10 @@ fn size(k: Kind) -> (i32, i32) {
         Kind::Start => (640, START_H.get()),
         Kind::Menu => (MW, menu_rows().1),
         Kind::Audio => (360, 56 + 46 * crate::audio::devices().len() as i32),
+        Kind::Mixer => {
+            let rows = MIX_SESS.lock().unwrap().len().min(MIX_ROWS).max(1) as i32;
+            (360, 128 + MIX_ROW_H * rows + 12)
+        }
         Kind::Batteries => {
             let n = crate::wireless::devices().len() as i32;
             (340, if n == 0 { 110 } else { 84 + 56 * n })
@@ -1210,6 +1231,16 @@ thread_local! {
     static TILE_GRAB: Cell<Option<(u8, (i32, i32), (i32, i32))>> = const { Cell::new(None) };
     static TILE_POS: Cell<[(f32, f32); TILES as usize]> = const { Cell::new([(0.0, 0.0); TILES as usize]) }; // where each is drawn, unscaled
     static TILE_T: Cell<u64> = const { Cell::new(0) }; // when they were last drawn
+}
+
+fn mix_pin_file() -> PathBuf {
+    appdata_file("topbar-mixer-pin.txt")
+}
+fn mix_pin_load() -> bool {
+    std::fs::read_to_string(mix_pin_file()).map(|s| s.trim() == "1").unwrap_or(false)
+}
+fn mix_pin_save(on: bool) {
+    let _ = std::fs::write(mix_pin_file(), if on { "1" } else { "0" });
 }
 
 fn order_file() -> std::path::PathBuf {
@@ -1395,12 +1426,33 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v.push((r(64, y, w - 24, y + 40), Act::VolSlide));
             let dy = SL_TOP + 44 * sliders() + 6;
             v.push((r(16, dy, w - 16, dy + 40), Act::AudioDev));
+            v.push((r(w - 74, dy, w - 44, dy + 40), Act::Mixer));
             v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
             v
         }
         Kind::Audio => {
             let n = crate::audio::devices().len() as i32;
             (0..n).map(|i| (r(12, 56 + 46 * i, w - 12, 56 + 46 * i + 40), Act::AudioPick(i as usize))).collect()
+        }
+        Kind::Mixer => {
+            let mut v = vec![
+                (r(w - 44, 8, w - 12, 40), Act::MixerPin),
+                (r(w - 80, 8, w - 48, 40), Act::MixerClose),
+                (r(20, 60, 60, 108), Act::MixerMasterMute),
+                (r(64, 60, w - 24, 108), Act::MixerMasterSlide),
+            ];
+            let list = MIX_SESS.lock().unwrap();
+            let start = MIX_SCROLL.get();
+            for i in 0..list.len().min(MIX_ROWS) {
+                let idx = start + i;
+                if idx >= list.len() {
+                    break;
+                }
+                let y = 128 + MIX_ROW_H * i as i32;
+                v.push((r(64, y + 24, w - 60, y + 48), Act::MixerSlide(idx)));
+                v.push((r(w - 48, y + 6, w - 12, y + 42), Act::MixerMute(idx)));
+            }
+            v
         }
         Kind::Batteries => vec![],
         Kind::Weather => vec![(r(16, h - 66, w - 16, h - 18), Act::CityEdit)],
@@ -1775,6 +1827,12 @@ pub fn toggle(k: Kind) {
             }
             Kind::Cal => crate::notif::refresh(),
             Kind::Audio => crate::audio::refresh(),
+            Kind::Mixer => {
+                *MIX_SESS.lock().unwrap() = crate::audio::sessions();
+                MIX_SCROLL.set(0);
+                MIX_PIN.set(mix_pin_load());
+                MIX_MASTER.set(crate::status::master().unwrap_or((-1, false)));
+            }
             Kind::Batteries => crate::wireless::forget(),
             Kind::Weather => CITY_EDIT.set(false),
             Kind::Start => {
@@ -1844,6 +1902,28 @@ unsafe fn slide(a: Act, x: i32, rect: RECT) {
     } else {
         BRIGHT.store(((f * 100.0) as i32).max(1), Relaxed);
     }
+}
+
+fn mix_frac(rect: RECT, x: i32) -> f32 {
+    ((x - rect.left - sc(8)) as f32 / (rect.right - rect.left - sc(16)) as f32).clamp(0.0, 1.0)
+}
+
+unsafe fn mix_master_slide(x: i32, rect: RECT) {
+    let f = mix_frac(rect, x);
+    let pct = (f * 100.0).round() as i32;
+    set_volume(pct);
+    let (_, m) = MIX_MASTER.get();
+    MIX_MASTER.set((pct, m));
+    InvalidateRect(FH.get(), null(), 0);
+}
+
+unsafe fn mix_app_slide(pid: u32, x: i32, rect: RECT) {
+    let f = mix_frac(rect, x);
+    crate::audio::set_app_volume(pid, f);
+    if let Some(s) = MIX_SESS.lock().unwrap().iter_mut().find(|s| s.pid == pid) {
+        s.volume = f;
+    }
+    InvalidateRect(FH.get(), null(), 0);
 }
 
 /// Wi-Fi radio on/off (the Wi-Fi tile), software radio of every adapter (first PHY of each).
@@ -1994,6 +2074,45 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             DRAG.set(if a == Act::VolSlide { 1 } else { 2 });
             SetCapture(FH.get());
             slide(a, x, rect);
+        }
+        Act::Mixer => toggle(Kind::Mixer),
+        Act::MixerClose => close(),
+        Act::MixerPin => {
+            let on = !MIX_PIN.get();
+            MIX_PIN.set(on);
+            mix_pin_save(on);
+            InvalidateRect(FH.get(), null(), 0);
+        }
+        Act::MixerMasterSlide => {
+            DRAG.set(3);
+            SetCapture(FH.get());
+            mix_master_slide(x, rect);
+        }
+        Act::MixerMasterMute => {
+            let (v, m) = MIX_MASTER.get();
+            let m = !m;
+            crate::status::set_mute(m);
+            MIX_MASTER.set((v, m));
+            InvalidateRect(FH.get(), null(), 0);
+        }
+        Act::MixerSlide(i) => {
+            let pid = MIX_SESS.lock().unwrap().get(i).map(|s| s.pid);
+            if let Some(pid) = pid {
+                MIX_DRAG.set(Some((pid, rect)));
+                DRAG.set(4);
+                SetCapture(FH.get());
+                mix_app_slide(pid, x, rect);
+            }
+        }
+        Act::MixerMute(i) => {
+            let hit = MIX_SESS.lock().unwrap().get(i).map(|s| (s.pid, s.muted));
+            if let Some((pid, m)) = hit {
+                crate::audio::set_app_mute(pid, !m);
+                if let Some(s) = MIX_SESS.lock().unwrap().iter_mut().find(|s| s.pid == pid) {
+                    s.muted = !m;
+                }
+                InvalidateRect(FH.get(), null(), 0);
+            }
         }
         Act::CityEdit => {
             CITY_EDIT.set(true);
@@ -2418,6 +2537,57 @@ unsafe fn paint(hw: HWND, k: Kind) {
     let (vol, muted) = VOL.get();
 
     match k {
+        Kind::Mixer => {
+            let rs = rects(k);
+            SelectObject(dc, f_title);
+            text(dc, t!("Микшер громкости", "Volume mixer", ja: "音量ミキサー", pt: "Mixer de volume", zh: "音量混合器"), r(20, 10, w - 92, 44), pal().text, DT_LEFT);
+            for (rc, a) in rs.iter().filter(|(_, a)| matches!(a, Act::MixerPin | Act::MixerClose)) {
+                g(*a, *rc, pal().bg, pal().hover, sc(8));
+                SelectObject(dc, f_glyph);
+                let pinned = MIX_PIN.get();
+                let glyph = if matches!(a, Act::MixerPin) { if pinned { "\u{E840}" } else { "\u{E718}" } } else { "\u{E711}" };
+                text(dc, glyph, *rc, if pinned && matches!(a, Act::MixerPin) { pal().accent } else { pal().text }, DT_CENTER);
+            }
+            let (mv, mm) = MIX_MASTER.get();
+            let dev = crate::audio::current_name();
+            surface(dc, r(8, 52, w - 8, 116), card, sc(12));
+            SelectObject(dc, f_glyph);
+            text(dc, if mm || mv == 0 { "\u{E74F}" } else { "\u{E767}" }, r(16, 56, 60, 112), if mm { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+            SelectObject(dc, f_txt);
+            let label = if dev.is_empty() { t!("Динамики", "Speakers", ja: "スピーカー", pt: "Alto-falantes", zh: "扬声器").to_string() } else { dev };
+            text(dc, &label, r(64, 56, w - 90, 80), pal().text, DT_LEFT | DT_END_ELLIPSIS);
+            if let Some((rc, _)) = rs.iter().find(|(_, a)| *a == Act::MixerMasterSlide) {
+                track(dc, *rc, if mm { 0.0 } else { mv.max(0) as f32 / 100.0 });
+            }
+            let list = MIX_SESS.lock().unwrap();
+            if list.is_empty() {
+                SelectObject(dc, f_small);
+                text(dc, t!("Нет активных приложений", "No apps are playing", ja: "再生中のアプリはありません", pt: "Nenhum app está reproduzindo", zh: "没有正在播放的应用"), r(20, 140, w - 20, 180), pal().dim, DT_LEFT);
+            }
+            let start = MIX_SCROLL.get();
+            for i in 0..list.len().min(MIX_ROWS) {
+                let idx = start + i;
+                let Some(s) = list.get(idx) else { break };
+                let y = 128 + MIX_ROW_H * i as i32;
+                surface(dc, r(8, y, w - 8, y + 50), card, sc(10));
+                let ic = MIX_ICONS.with_borrow_mut(|m| *m.entry(s.exe.clone()).or_insert_with(|| if s.exe.is_empty() { null_mut() } else { unsafe { item_icon(&s.exe, sc(24)) } }));
+                if ic.is_null() {
+                    SelectObject(dc, f_glyph);
+                    text(dc, "\u{E7C3}", r(16, y + 4, 56, y + 44), pal().dim, DT_CENTER);
+                } else {
+                    DrawIconEx(dc, sc(18), y + sc(8), ic, sc(24), sc(24), 0, null_mut(), DI_NORMAL);
+                }
+                SelectObject(dc, f_txt);
+                text(dc, &s.name, r(60, y + 2, w - 56, y + 26), pal().text, DT_LEFT | DT_END_ELLIPSIS);
+                if let Some((rc, _)) = rs.iter().find(|(_, a)| *a == Act::MixerSlide(idx)) {
+                    track(dc, *rc, if s.muted { 0.0 } else { s.volume });
+                }
+                if let Some((rc, _)) = rs.iter().find(|(_, a)| *a == Act::MixerMute(idx)) {
+                    SelectObject(dc, f_glyph);
+                    text(dc, if s.muted { "\u{E74F}" } else { "\u{E767}" }, *rc, if s.muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+                }
+            }
+        }
         Kind::Quick => {
             let rs = rects(k);
             let q = WIFI.get();
@@ -2512,9 +2682,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_small);
             let dev = crate::audio::current_name();
             let dev = if dev.is_empty() { t!("Вывод звука", "Sound output", ja: "音の出力", pt: "Saída de som", zh: "声音输出") } else { dev.as_str() };
-            text(dc, dev, r(64, dy, w - 44, dy + 40), pal().text, DT_LEFT | DT_END_ELLIPSIS);
+            text(dc, dev, r(64, dy, w - 76, dy + 40), pal().text, DT_LEFT | DT_END_ELLIPSIS);
             SelectObject(dc, f_glyph);
             text(dc, "\u{E76C}", r(w - 42, dy, w - 20, dy + 40), pal().dim, DT_CENTER);
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E9E9}", r(w - 72, dy, w - 44, dy + 40), pal().dim, DT_CENTER);
             // the player: what plays now, previous / play-pause / next
             let mc = media_card(w);
             surface(dc, mc, card, sc(18));
@@ -3263,6 +3435,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_PAINT => paint(hw, k),
         WM_ERASEBKGND => return 1,
         WM_ACTIVATE if wp & 0xffff == 0 && !PREVIEW.load(Relaxed) => {
+            if k == Kind::Mixer && MIX_PIN.get() {
+                return 0; // pinned mixer stays above other windows
+            }
             // A file drag that began elsewhere (desktop icon, folder window) deactivates this panel with the button still
             // down: keep Start open so the drop can land on it, and close once the button is up (timer 6).
             if k == Kind::Start && GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
@@ -3308,11 +3483,24 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 TILE_GRAB.set(Some((t, down, (x, y))));
                 InvalidateRect(hw, null(), 0);
             }
-            if DRAG.get() != 0 {
-                let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
-                if let Some((rc, a)) = rects(k).into_iter().find(|(_, a)| *a == want) {
-                    slide(a, x, rc);
+            match DRAG.get() {
+                1 | 2 => {
+                    let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
+                    if let Some((rc, a)) = rects(k).into_iter().find(|(_, a)| *a == want) {
+                        slide(a, x, rc);
+                    }
                 }
+                3 => {
+                    if let Some((rc, _)) = rects(k).into_iter().find(|(_, a)| *a == Act::MixerMasterSlide) {
+                        mix_master_slide(x, rc);
+                    }
+                }
+                4 => {
+                    if let Some((pid, rc)) = MIX_DRAG.get() {
+                        mix_app_slide(pid, x, rc);
+                    }
+                }
+                _ => {}
             }
             let o = act_at(k, x, y).map(|a| a.1);
             if OVER.replace(o) != o || DRAG.get() != 0 {
@@ -3379,6 +3567,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let d = DRAG.replace(0);
             if d != 0 {
                 ReleaseCapture();
+                MIX_DRAG.set(None);
                 if d == 2 {
                     set_brightness(BRIGHT.load(Relaxed));
                 }
@@ -3387,6 +3576,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_MOUSEWHEEL => {
             let up = (wp >> 16) as i16 > 0;
             match k {
+                Kind::Mixer => {
+                    let n = MIX_SESS.lock().unwrap().len();
+                    if n > MIX_ROWS {
+                        let max = n - MIX_ROWS;
+                        let s = MIX_SCROLL.get() as i32 + if up { -2 } else { 2 };
+                        MIX_SCROLL.set(s.clamp(0, max as i32) as usize);
+                    }
+                }
                 // A wheel notch over Quick Settings went to the system volume wherever the pointer was (#392): only
                 // the volume slider and the volume keys change it now.
                 Kind::Quick => {}

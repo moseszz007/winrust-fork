@@ -1,5 +1,6 @@
 //! Start-only geometry: normal and compact density. The default values are the current layout.
 use crate::start_menu::Appearance;
+use winrust_common::style::{pal, rgb};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartMetrics {
@@ -32,6 +33,18 @@ pub fn metrics(a: &Appearance) -> StartMetrics {
     if a.compact { StartMetrics::compact() } else { StartMetrics::normal() }
 }
 
+/// Start's accent: the configured #RRGGBB, or the theme accent.
+pub fn accent(a: &Appearance) -> u32 {
+    a.accent.as_deref().and_then(parse_hex).unwrap_or_else(|| pal().accent)
+}
+
+fn parse_hex(s: &str) -> Option<u32> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 { return None; }
+    let v = u32::from_str_radix(s, 16).ok()?;
+    Some(rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +73,17 @@ mod tests {
         assert_eq!(metrics(&a), StartMetrics::normal());
         a.compact = true;
         assert_eq!(metrics(&a), StartMetrics::compact());
+    }
+
+    #[test]
+    fn accent_parses_hex() {
+        let a = Appearance { accent: Some("#112233".into()), ..Default::default() };
+        assert_eq!(accent(&a), rgb(0x11, 0x22, 0x33));
+    }
+
+    #[test]
+    fn accent_falls_back_to_theme() {
+        let a = Appearance::default();
+        assert_eq!(accent(&a), pal().accent);
     }
 }

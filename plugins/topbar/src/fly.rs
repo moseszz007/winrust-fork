@@ -484,6 +484,13 @@ fn appearance_reload() {
     *APPEARANCE.lock().unwrap() = Some(crate::start_menu::appearance());
 }
 
+pub(crate) fn start_appearance_changed() {
+    appearance_reload();
+    if FLY.get() == Some(Kind::Start) {
+        unsafe { InvalidateRect(FH.get(), null(), 0); }
+    }
+}
+
 fn search_cfg() -> crate::start_menu::SearchSettings {
     let mut g = SEARCH.lock().unwrap();
     g.get_or_insert_with(crate::start_menu::search_prefs).clone()
@@ -3121,6 +3128,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             });
         }
         Kind::Start => {
+            let accent = crate::start_ui::accent(&appearance_cfg());
             surface(dc, r(20, 20, w - 20, 56), card, sc(36));
             SelectObject(dc, f_glyph);
             text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
@@ -3137,7 +3145,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 DrawTextW(dc, wide(&q).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
             }
             let cx = (sc(64) + tr.right).min(sc(w - 64)) + sc(1);
-            fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, pal().accent, 0);
+            fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, accent, 0);
             if let Some((kr, ka)) = rects(k).into_iter().find(|(_, a)| *a == Act::Keyboard) {
                 g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
                 SelectObject(dc, f_glyph);
@@ -3169,12 +3177,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 for (i, rr) in [list, cats].into_iter().enumerate() {
                     let active = (i == 1) == CATS.get();
                     if active {
-                        fill(dc, rr, mix(pal().bg, pal().accent, 0.22), sc(8));
+                        fill(dc, rr, mix(pal().bg, accent, 0.22), sc(8));
                     } else {
                         g(Act::StartView(i as u8), rr, pal().bg, pal().hover, sc(8));
                     }
                     SelectObject(dc, f_small);
-                    text(dc, labels[i], rr, if active { pal().accent } else { pal().dim }, DT_CENTER);
+                    text(dc, labels[i], rr, if active { accent } else { pal().dim }, DT_CENTER);
                 }
                 SelectObject(dc, f_txt);
             }
@@ -3274,9 +3282,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             let opened = *OPEN_CAT.lock().unwrap() == Some(cat);
                             let cnt = cat_counts.get(&cat).copied().unwrap_or(0);
                             let tile = RECT { left: rc.left + sc(10), top: rc.top + sc(7), right: rc.left + sc(10) + sc(26), bottom: rc.top + sc(7) + sc(26) };
-                            fill(dc, tile, mix(pal().bg, pal().accent, if row_sel { 0.26 } else { 0.15 }), sc(8));
+                            fill(dc, tile, mix(pal().bg, accent, if row_sel { 0.26 } else { 0.15 }), sc(8));
                             SelectObject(dc, f_glyph);
-                            text(dc, cat.glyph(), tile, pal().accent, DT_CENTER);
+                            text(dc, cat.glyph(), tile, accent, DT_CENTER);
                             SelectObject(dc, f_txt);
                             text(dc, &app.0, RECT { left: rc.left + sc(46), right: rc.right - sc(96), ..*rc }, pal().text, DT_LEFT);
                             SelectObject(dc, f_small);
@@ -3285,7 +3293,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             text(dc, if opened { "\u{E70E}" } else { "\u{E70D}" }, RECT { left: rc.right - sc(34), right: rc.right - sc(12), ..*rc }, if opened { pal().accent } else { pal().dim }, DT_CENTER);
                             SelectObject(dc, f_txt);
                             if sel {
-                                fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
+                                fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, accent, sc(3));
                             }
                             continue;
                         }
@@ -3338,7 +3346,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             SelectObject(dc, f_txt);
                         }
                         if sel {
-                            fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
+                            fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, accent, sc(3));
                         }
                         let store = path.starts_with("shell:");
                         text(dc, &app.0, RECT { left: tx, top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);

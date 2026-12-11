@@ -194,6 +194,23 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 st::set_bar_opacity(v);
                 relook(false);
             }));
+            v.push(head(t!("Меню «Пуск»", "Start menu", ja: "スタート メニュー", pt: "Menu Iniciar", zh: "开始菜单")));
+            let sa = crate::start_menu::appearance();
+            v.push(toggle(t!("Компактный режим", "Compact mode", ja: "コンパクト表示", pt: "Modo compacto", zh: "紧凑模式"), sa.compact, || {
+                crate::start_menu::set_start_compact(!crate::start_menu::appearance().compact);
+                crate::fly::start_appearance_changed();
+            }));
+            let start_opts: Vec<_> = [100u8, 85, 70, 55, 40].into_iter().map(|v| (v, pct(v))).collect();
+            v.push(choice(t!("Прозрачность меню «Пуск»", "Start menu opacity", ja: "スタート メニューの不透明度", pt: "Opacidade do menu Iniciar", zh: "开始菜单不透明度"), &start_opts, sa.transparency, |v| {
+                crate::start_menu::set_start_transparency(v);
+                crate::fly::start_appearance_changed();
+            }));
+            let accent = crate::start_ui::accent(&sa);
+            v.push(Row::new(t!("Акцент меню «Пуск»", "Start menu accent", ja: "スタート メニューのアクセント", pt: "Destaque do menu Iniciar", zh: "开始菜单强调色"), Kind::Action, |_| pick_start_accent()).swatch(accent).hint(if sa.accent.is_some() { t!("свой", "custom", ja: "カスタム", pt: "personalizado", zh: "自定义") } else { t!("системный", "system", ja: "システム", pt: "sistema", zh: "系统") }));
+            v.push(Row::new(t!("Сбросить вид «Пуска»", "Reset Start menu look", ja: "スタート メニューの外観をリセット", pt: "Redefinir aparência do Iniciar", zh: "重置开始菜单外观"), Kind::Danger, |_| {
+                crate::start_menu::set_start_appearance(crate::start_menu::Appearance::default());
+                crate::fly::start_appearance_changed();
+            }));
             v
         }
         1 => {
@@ -384,6 +401,23 @@ unsafe fn pick_color(i: usize, now: u32) {
     if ChooseColorW(&mut cc) != 0 {
         i18n::style::set_custom_color(i, Some(cc.rgbResult));
         relook(false);
+    }
+}
+
+/// The Start menu's own accent color, separate from the bar/theme accent.
+unsafe fn pick_start_accent() {
+    use windows_sys::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+    static CUST: std::sync::Mutex<[u32; 16]> = std::sync::Mutex::new([0xFFFFFF; 16]);
+    let mut cust = CUST.lock().unwrap();
+    let mut cc: CHOOSECOLORW = zeroed();
+    cc.lStructSize = size_of::<CHOOSECOLORW>() as u32;
+    cc.hwndOwner = WIN.get();
+    cc.rgbResult = crate::start_ui::accent(&crate::start_menu::appearance());
+    cc.lpCustColors = cust.as_mut_ptr();
+    cc.Flags = CC_RGBINIT | CC_FULLOPEN;
+    if ChooseColorW(&mut cc) != 0 {
+        crate::start_menu::set_start_accent(Some(cc.rgbResult));
+        crate::fly::start_appearance_changed();
     }
 }
 

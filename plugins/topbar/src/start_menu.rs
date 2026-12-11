@@ -298,6 +298,30 @@ pub fn appearance() -> Appearance { load().appearance }
 /// The quick system actions the Start panel may show.
 pub fn quick_actions() -> QuickActions { load().quick_actions }
 
+pub fn set_start_appearance(a: Appearance) {
+    let mut cfg = load();
+    cfg.appearance = a;
+    let _ = save(&cfg);
+}
+
+pub fn set_start_compact(on: bool) {
+    let mut cfg = load();
+    cfg.appearance.compact = on;
+    let _ = save(&cfg);
+}
+
+pub fn set_start_transparency(v: u8) {
+    let mut cfg = load();
+    cfg.appearance.transparency = v.clamp(15, 100);
+    let _ = save(&cfg);
+}
+
+pub fn set_start_accent(c: Option<u32>) {
+    let mut cfg = load();
+    cfg.appearance.accent = c.map(|v| format!("#{:02X}{:02X}{:02X}", v & 255, (v >> 8) & 255, (v >> 16) & 255));
+    let _ = save(&cfg);
+}
+
 /// Indices of enabled commands the typed query names. A trigger that starts with the query (">se" finds ">settings")
 /// or a query that starts with the trigger (">settings now") matches; a bare ">" lists every ">"-triggered command.
 pub fn matching_commands(prefs: &SearchSettings, query: &str) -> Vec<usize> {

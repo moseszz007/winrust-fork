@@ -61,16 +61,22 @@ impl Default for RecommendedItem {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecommendedMode { Auto, Recent, Frequent, Off }
+impl Default for RecommendedMode { fn default() -> Self { Self::Auto } }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RecommendedPrefs {
+    pub mode: RecommendedMode,
     pub max_items: u8,
     pub show_apps: bool,
     pub show_files: bool,
     pub pinned: Vec<RecommendedItem>,
 }
 impl Default for RecommendedPrefs {
-    fn default() -> Self { Self { max_items: 6, show_apps: true, show_files: true, pinned: Vec::new() } }
+    fn default() -> Self { Self { mode: RecommendedMode::Auto, max_items: 6, show_apps: true, show_files: true, pinned: Vec::new() } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,9 +98,10 @@ pub struct CategoryPrefs {
     pub order: Vec<String>,
     pub hidden: BTreeSet<String>,
     pub overrides: BTreeMap<String, String>,
+    pub expanded: BTreeSet<String>,
 }
 impl Default for CategoryPrefs {
-    fn default() -> Self { Self { view: StartView::Az, quick_index: true, index_mode: IndexMode::Auto, order: Vec::new(), hidden: BTreeSet::new(), overrides: BTreeMap::new() } }
+    fn default() -> Self { Self { view: StartView::Az, quick_index: true, index_mode: IndexMode::Auto, order: Vec::new(), hidden: BTreeSet::new(), overrides: BTreeMap::new(), expanded: BTreeSet::new() } }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -171,9 +178,33 @@ pub struct SearchSettings {
     pub commands: Vec<SearchCommand>,
     pub calculator: bool,
     pub max_suggestions: u8,
+    pub aliases: BTreeMap<String, Vec<String>>,
 }
 impl Default for SearchSettings {
-    fn default() -> Self { Self { commands: Vec::new(), calculator: true, max_suggestions: 8 } }
+    fn default() -> Self { Self { commands: Vec::new(), calculator: true, max_suggestions: 8, aliases: BTreeMap::new() } }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Appearance {
+    pub compact: bool,
+    pub transparency: u8,
+    pub accent: Option<String>,
+}
+impl Default for Appearance {
+    fn default() -> Self { Self { compact: false, transparency: 100, accent: None } }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuickActions {
+    pub network: bool,
+    pub hotspot: bool,
+    pub night_light: bool,
+    pub audio_device: bool,
+}
+impl Default for QuickActions {
+    fn default() -> Self { Self { network: true, hotspot: true, night_light: true, audio_device: true } }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -185,10 +216,12 @@ pub struct StartConfig {
     pub categories: CategoryPrefs,
     pub bottom: BottomBar,
     pub search: SearchSettings,
+    pub appearance: Appearance,
+    pub quick_actions: QuickActions,
 }
 impl Default for StartConfig {
     fn default() -> Self {
-        Self { version: CONFIG_VERSION, pins: Vec::new(), recommended: RecommendedPrefs::default(), categories: CategoryPrefs::default(), bottom: BottomBar::default(), search: SearchSettings::default() }
+        Self { version: CONFIG_VERSION, pins: Vec::new(), recommended: RecommendedPrefs::default(), categories: CategoryPrefs::default(), bottom: BottomBar::default(), search: SearchSettings::default(), appearance: Appearance::default(), quick_actions: QuickActions::default() }
     }
 }
 
@@ -258,6 +291,12 @@ pub fn bottom_prefs() -> BottomBar {
 pub fn search_prefs() -> SearchSettings {
     load().search
 }
+
+/// Start's local appearance: density, transparency and accent.
+pub fn appearance() -> Appearance { load().appearance }
+
+/// The quick system actions the Start panel may show.
+pub fn quick_actions() -> QuickActions { load().quick_actions }
 
 /// Indices of enabled commands the typed query names. A trigger that starts with the query (">se" finds ">settings")
 /// or a query that starts with the trigger (">settings now") matches; a bare ">" lists every ">"-triggered command.
@@ -423,6 +462,7 @@ fn normalize(cfg: &mut StartConfig) {
     });
     cfg.recommended.max_items = cfg.recommended.max_items.clamp(1, 8);
     cfg.search.max_suggestions = cfg.search.max_suggestions.clamp(1, 16);
+    cfg.appearance.transparency = cfg.appearance.transparency.min(100);
 }
 
 #[cfg(test)]
@@ -436,6 +476,10 @@ mod tests {
         assert_eq!(cfg.categories.view, StartView::Az);
         assert_eq!(cfg.bottom.power, [PowerAction::Lock, PowerAction::Sleep, PowerAction::Restart, PowerAction::Shutdown]);
         assert!(cfg.search.calculator);
+        assert!(!cfg.appearance.compact);
+        assert_eq!(cfg.appearance.transparency, 100);
+        assert_eq!(cfg.recommended.mode, RecommendedMode::Auto);
+        assert!(cfg.quick_actions.network && cfg.quick_actions.hotspot && cfg.quick_actions.night_light && cfg.quick_actions.audio_device);
     }
 
     #[test]
@@ -520,5 +564,30 @@ mod tests {
         assert_eq!(index_letters(&names, IndexMode::Auto), vec!['A', 'C', 'Б']);
         assert_eq!(index_letters(&names, IndexMode::Letters), vec!['A', 'C', 'Б']);
         assert_eq!(index_letters(&names, IndexMode::LettersDigits), vec!['A', 'C', '#', 'Б']);
+    }
+
+    #[test]
+    fn new_fields_round_trip() {
+        let mut cfg = StartConfig::default();
+        cfg.appearance = Appearance { compact: true, transparency: 55, accent: Some("#112233".into()) };
+        cfg.recommended.mode = RecommendedMode::Frequent;
+        cfg.categories.expanded.insert("dev".into());
+        cfg.search.aliases.insert(r"C:\x\code.exe".into(), vec!["vs".into(), "code".into()]);
+        cfg.quick_actions.audio_device = false;
+        let s = serde_json::to_string(&cfg).unwrap();
+        let back: StartConfig = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.appearance, cfg.appearance);
+        assert_eq!(back.recommended.mode, RecommendedMode::Frequent);
+        assert!(back.categories.expanded.contains("dev"));
+        assert_eq!(back.search.aliases[r"C:\x\code.exe"], ["vs", "code"]);
+        assert!(!back.quick_actions.audio_device);
+    }
+
+    #[test]
+    fn transparency_is_clamped() {
+        let mut cfg = StartConfig::default();
+        cfg.appearance.transparency = 250;
+        normalize(&mut cfg);
+        assert_eq!(cfg.appearance.transparency, 100);
     }
 }

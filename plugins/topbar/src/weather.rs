@@ -3,6 +3,12 @@
 //! a city name resolved through Open-Meteo's geocoding. Without that file it is found once by IP and saved there as
 //! coordinates, because Open-Meteo has no IP lookup. Nothing else leaves the machine.
 use super::*;
+use windows_sys::Win32::Graphics::Gdi::{CreateFontW, DeleteObject, DrawTextW, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HGDIOBJ, TRANSPARENT};
+use windows_sys::Win32::Graphics::GdiPlus::{
+    GdipCreateFromHDC, GdipCreateLineBrushI, GdipDeleteBrush, GdipDeleteGraphics, GdipFillEllipseI,
+    GdipSetSmoothingMode, GpBrush, GpGraphics, GpLineGradient, Point, SmoothingModeAntiAlias,
+    WrapModeTileFlipXY,
+};
 
 static TEMP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN); // °C; MIN = not fetched yet
 static CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1); // WMO weather code
@@ -310,65 +316,75 @@ pub(crate) unsafe fn paint(dc: HDC, x: i32, top: i32, bot: i32) {
     text(dc, &label, RECT { left: r.left + sc(22), top: pt, right: r.right - sc(6), bottom: pb }, col, DT_LEFT | DT_VCENTER);
 }
 
-/// The sky for a WMO code in a `size` px box centered on (cx, cy); `size` 16 is the bar chip's.
-pub(crate) unsafe fn symbol(dc: HDC, cx: i32, cy: i32, code: i32, size: i32) {
-    let u = |v: i32| ((v as f32 * size as f32 / 16.0).round() as i32).max(1);
-    let sun_c = rgb(255, 197, 61);
-    let cloud_c = mix(pal().text, pal().bg, 0.12);
-    let rain_c = rgb(96, 190, 255);
-    let (l, t) = (cx - size / 2, cy - size / 2);
+/// ARGB from the bar's COLORREF.
+fn argb(c: u32, a: u8) -> u32 {
+    (a as u32) << 24 | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
+}
+
+/// Glyph and the two gradient colours of the sky badge for a WMO code.
+fn sky(code: i32) -> (char, u32, u32) {
     match code {
-        0 | 1 => sun(dc, cx, cy, u(4), sun_c),
-        2 => {
-            sun(dc, l + u(5), t + u(4), u(3), sun_c);
-            cloud(dc, l + u(3), t + u(5), u(12), u(9), cloud_c);
-        }
-        45 | 48 => fog(dc, l + u(2), cy, cloud_c, size),
-        51..=57 | 61..=67 | 80..=82 => {
-            cloud(dc, l + u(1), t + u(1), u(14), u(9), cloud_c);
-            lines(
-                dc,
-                &[
-                    (l + u(4), cy + u(2), l + u(3), cy + u(6)),
-                    (l + u(8), cy + u(2), l + u(7), cy + u(6)),
-                    (l + u(12), cy + u(2), l + u(11), cy + u(6)),
-                ],
-                rain_c,
-                u(2),
-            );
-        }
-        71..=77 | 85..=86 => {
-            cloud(dc, l + u(1), t + u(1), u(14), u(9), cloud_c);
-            for k in 0..3 {
-                let x = l + u(4) + u(4) * k;
-                fill(dc, RECT { left: x, top: cy + u(3), right: x + u(2), bottom: cy + u(5) }, pal().text, u(2));
-            }
-        }
-        95..=99 => {
-            cloud(dc, l + u(1), t + u(1), u(14), u(9), cloud_c);
-            lines(dc, &[(l + u(9), cy + u(1), l + u(6), cy + u(5)), (l + u(6), cy + u(5), l + u(9), cy + u(5)), (l + u(9), cy + u(5), l + u(7), cy + u(9))], sun_c, u(2));
-        }
-        _ => cloud(dc, l + u(2), cy - u(3), u(13), u(9), cloud_c),
+        0 | 1 => ('\u{E706}', rgb(255, 210, 90), rgb(255, 145, 0)),
+        2 => ('\u{E707}', rgb(150, 200, 255), rgb(70, 140, 230)),
+        3 => ('\u{E753}', rgb(190, 200, 214), rgb(110, 122, 140)),
+        45 | 48 => ('\u{E70B}', rgb(200, 205, 214), rgb(130, 138, 150)),
+        51..=57 | 61..=67 | 80..=82 => ('\u{E708}', rgb(120, 185, 255), rgb(40, 110, 210)),
+        71..=77 | 85..=86 => ('\u{E709}', rgb(220, 240, 255), rgb(140, 180, 230)),
+        95..=99 => ('\u{E70A}', rgb(180, 160, 255), rgb(90, 60, 200)),
+        _ => ('\u{E753}', rgb(180, 190, 205), rgb(110, 120, 135)),
     }
 }
 
-/// A filled circle with eight short rays.
-unsafe fn sun(dc: HDC, cx: i32, cy: i32, r: i32, col: u32) {
-    fill(dc, RECT { left: cx - r, top: cy - r, right: cx + r, bottom: cy + r }, col, 2 * r);
-    let a = r + (r / 4).max(1);
-    let b = r + (r * 3 / 4).max(2);
-    let segs = [
-        (cx - b, cy, cx - a, cy),
-        (cx + a, cy, cx + b, cy),
-        (cx, cy - b, cx, cy - a),
-        (cx, cy + a, cx, cy + b),
-        (cx - b + r / 4, cy - b + r / 4, cx - a, cy - a),
-        (cx + a, cy - a, cx + b - r / 4, cy - b + r / 4),
-        (cx - b + r / 4, cy + b - r / 4, cx - a, cy + a),
-        (cx + a, cy + a, cx + b - r / 4, cy + b - r / 4),
-    ];
-    lines(dc, &segs, col, (r / 4).max(1));
+unsafe fn icon_glyph(dc: HDC, cx: i32, cy: i32, ch: char, col: u32, px: i32) {
+    let face = wide("Segoe MDL2 Assets");
+    let f = CreateFontW(
+        -(px * 3 / 5).max(sc(8)),
+        0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 6, 0, face.as_ptr(),
+    );
+    let old = SelectObject(dc, f as HGDIOBJ);
+    SetTextColor(dc, col);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let mut w = [0u16; 2];
+    let mut rc = RECT { left: cx - px / 2, top: cy - px / 2, right: cx + px / 2, bottom: cy + px / 2 };
+    DrawTextW(dc, w.as_mut_ptr(), ch.encode_utf16(&mut w).len() as i32, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, old);
+    DeleteObject(f as HGDIOBJ);
 }
+
+/// The sky for a WMO code in a `size` px box centered on (cx, cy); `size` 16 is the bar chip's.
+pub(crate) unsafe fn symbol(dc: HDC, cx: i32, cy: i32, code: i32, size: i32) {
+    let (ch, c1, c2) = sky(code);
+    if size < sc(22) {
+        // the 16 px bar chip: a clean coloured glyph, a badge would be a blob
+        icon_glyph(dc, cx, cy, ch, c1, size);
+        return;
+    }
+    // the panel: a soft vertical gradient badge with a white glyph
+    let r = size / 2;
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        let mut br: *mut GpLineGradient = null_mut();
+        if GdipCreateLineBrushI(
+            &Point { X: cx, Y: cy - r },
+            &Point { X: cx, Y: cy + r },
+            argb(c1, 255),
+            argb(c2, 255),
+            WrapModeTileFlipXY,
+            &mut br,
+        ) == 0
+            && !br.is_null()
+        {
+            GdipFillEllipseI(g, br as *mut GpBrush, cx - r, cy - r, size, size);
+            GdipDeleteBrush(br as *mut GpBrush);
+        }
+        GdipDeleteGraphics(g);
+    } else {
+        fill(dc, RECT { left: cx - r, top: cy - r, right: cx + r, bottom: cy + r }, c1, size);
+    }
+    icon_glyph(dc, cx, cy, ch, rgb(255, 255, 255), size);
+}
+
 
 /// A flat bottom with two bumps on it.
 unsafe fn cloud(dc: HDC, l: i32, t: i32, w: i32, h: i32, col: u32) {
@@ -383,29 +399,4 @@ unsafe fn cloud(dc: HDC, l: i32, t: i32, w: i32, h: i32, col: u32) {
     fill(dc, RECT { left: c2.0 - d2 / 2, top: c2.1 - d2 / 2, right: c2.0 + d2 / 2, bottom: c2.1 + d2 / 2 }, col, d2);
 }
 
-/// Three short slanted drops.
-unsafe fn lines(dc: HDC, segs: &[(i32, i32, i32, i32)], col: u32, w: i32) {
-    let mut g: *mut GpGraphics = null_mut();
-    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
-        return;
-    }
-    let mut pen: *mut GpPen = null_mut();
-    if GdipCreatePen1(0xFF00_0000 | col, w as f32, UnitPixel, &mut pen) == 0 && !pen.is_null() {
-        GdipSetPenStartCap(pen, LineCapRound);
-        GdipSetPenEndCap(pen, LineCapRound);
-        for &(x1, y1, x2, y2) in segs {
-            GdipDrawLine(g, pen, x1 as f32, y1 as f32, x2 as f32, y2 as f32);
-        }
-        GdipDeletePen(pen);
-    }
-    GdipDeleteGraphics(g);
-}
 
-/// Three hazy bars.
-unsafe fn fog(dc: HDC, l: i32, cy: i32, col: u32, size: i32) {
-    let u = |v: i32| ((v as f32 * size as f32 / 16.0).round() as i32).max(1);
-    for (k, w) in [u(13), u(9), u(11)].into_iter().enumerate() {
-        let y = cy - u(4) + u(3) * k as i32;
-        fill(dc, RECT { left: l, top: y, right: l + w, bottom: y + u(2) }, col, u(2));
-    }
-}

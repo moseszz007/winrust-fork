@@ -18,8 +18,9 @@ pub fn draw_graph(g: &G, r: R, series: &[(&VecDeque<f32>, Rgb)], ymax: f32, grid
     let th = g.th;
     g.fill(r, th.bg.lerp(if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) }, 0.12));
     if grid {
-        let (cols, rows) = (20, 10);
-        let gc = th.border.lerp(th.bg, 0.25);
+        // a calm 8×4 grid: the old 20×10 read as noise behind the line
+        let (cols, rows) = (8, 4);
+        let gc = th.border.lerp(th.bg, 0.5);
         for i in 1..cols {
             g.vline(r.l + r.w() * i / cols, r.t, r.b, gc);
         }
@@ -41,12 +42,16 @@ pub fn draw_graph(g: &G, r: R, series: &[(&VecDeque<f32>, Rgb)], ymax: f32, grid
         let mut poly = pts.clone();
         poly.push(POINT { x: pts[n - 1].x, y: r.b });
         poly.push(POINT { x: pts[0].x, y: r.b });
-        g.polygon(&poly, th.bg.lerp(*color, 0.28));
-        g.polyline(&pts, *color, g.px(1.5).max(1));
+        g.polygon_fade(&poly, *color);
+        g.polyline(&pts, *color, g.px(2.5).max(2));
+        if let Some(last) = pts.last() {
+            let d = g.px(2.5).max(2);
+            g.round(R::new(last.x - d, last.y - d, last.x + d, last.y + d), d, Some(*color), None);
+        }
     }
     g.unclip();
     let first = series.first().map_or(th.border, |s| s.1);
-    g.frame(r, th.bg.lerp(first, 0.75));
+    g.round(r, g.px(8.0), None, Some(th.bg.lerp(first, 0.45)));
 }
 
 impl App {

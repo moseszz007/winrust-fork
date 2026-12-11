@@ -139,6 +139,14 @@ fn main() {
     }
     nwg::enable_visual_styles();
     nwg::init().expect("не удалось инициализировать Win32");
+    // GDI+ for the anti-aliased performance graphs; the token lives for the whole process
+    unsafe {
+        use windows_sys::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
+        let mut token: usize = 0;
+        let mut input: GdiplusStartupInput = std::mem::zeroed();
+        input.GdiplusVersion = 1;
+        let _ = GdiplusStartup(&mut token, &input, std::ptr::null_mut());
+    }
     let scale = nwg::scale_factor();
     let mut font = nwg::Font::default();
     nwg::Font::builder().family("Segoe UI").size(17).build(&mut font).unwrap();

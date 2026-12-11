@@ -17,6 +17,10 @@ impl Rgb {
     }
 }
 
+fn argb(c: Rgb, a: u8) -> u32 {
+    (a as u32) << 24 | (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32
+}
+
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub dark: bool,
@@ -284,6 +288,18 @@ impl<'a> G<'a> {
             return;
         }
         unsafe {
+            use windows_sys::Win32::Graphics::GdiPlus::*;
+            let mut g: *mut GpGraphics = null_mut();
+            if GdipCreateFromHDC(self.dc as _, &mut g) == 0 && !g.is_null() {
+                GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+                let mut pen: *mut GpPen = null_mut();
+                if GdipCreatePen1(argb(c, 255), width.max(1) as f32, 2, &mut pen) == 0 && !pen.is_null() {
+                    GdipDrawLinesI(g, pen, pts.as_ptr() as *const _, pts.len() as i32);
+                    GdipDeletePen(pen);
+                }
+                GdipDeleteGraphics(g);
+                return;
+            }
             let pen = CreatePen(PS_SOLID as i32, width, c.c());
             let old = SelectObject(self.dc, pen as HGDIOBJ);
             Polyline(self.dc, pts.as_ptr(), pts.len() as i32);
@@ -297,12 +313,48 @@ impl<'a> G<'a> {
             return;
         }
         unsafe {
+            use windows_sys::Win32::Graphics::GdiPlus::*;
+            let mut g: *mut GpGraphics = null_mut();
+            if GdipCreateFromHDC(self.dc as _, &mut g) == 0 && !g.is_null() {
+                GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+                let mut br: *mut GpSolidFill = null_mut();
+                if GdipCreateSolidFill(argb(c, 255), &mut br) == 0 && !br.is_null() {
+                    GdipFillPolygonI(g, br as *mut GpBrush, pts.as_ptr() as *const _, pts.len() as i32, 0);
+                    GdipDeleteBrush(br as *mut GpBrush);
+                }
+                GdipDeleteGraphics(g);
+                return;
+            }
             let brush = CreateSolidBrush(c.c());
             let (ob, op) = (SelectObject(self.dc, brush as HGDIOBJ), SelectObject(self.dc, GetStockObject(NULL_PEN as i32)));
             Polygon(self.dc, pts.as_ptr(), pts.len() as i32);
             SelectObject(self.dc, ob);
             SelectObject(self.dc, op);
             DeleteObject(brush as HGDIOBJ);
+        }
+    }
+
+    /// Заливка под линией: цвет сверху с прозрачностью, к низу — прозрачный.
+    pub fn polygon_fade(&self, pts: &[POINT], c: Rgb) {
+        if pts.len() < 3 {
+            return;
+        }
+        unsafe {
+            use windows_sys::Win32::Graphics::GdiPlus::*;
+            let mut g: *mut GpGraphics = null_mut();
+            if GdipCreateFromHDC(self.dc as _, &mut g) != 0 || g.is_null() {
+                return;
+            }
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let top = pts.iter().map(|p| p.y).min().unwrap_or(0);
+            let bot = pts.iter().map(|p| p.y).max().unwrap_or(top + 1);
+            let x = pts[0].x;
+            let mut br: *mut GpLineGradient = null_mut();
+            if GdipCreateLineBrushI(&Point { X: x, Y: top }, &Point { X: x, Y: bot }, argb(c, 90), argb(c, 0), WrapModeTileFlipXY, &mut br) == 0 && !br.is_null() {
+                GdipFillPolygonI(g, br as *mut GpBrush, pts.as_ptr() as *const _, pts.len() as i32, 0);
+                GdipDeleteBrush(br as *mut GpBrush);
+            }
+            GdipDeleteGraphics(g);
         }
     }
 

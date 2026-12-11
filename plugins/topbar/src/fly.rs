@@ -442,6 +442,7 @@ pub fn classify_report() -> String {
 const GROUP: &str = "group:";
 static OPEN_GROUP: Mutex<String> = Mutex::new(String::new());
 const CAT_PREFIX: &str = "cat:";
+const HDR_PREFIX: &str = "hdr:"; // a synthetic Start row: the letter heading of an A-Z section
 const CALC_PREFIX: &str = "calc:"; // a synthetic Start row: the search's calculator result
 const CMD_PREFIX: &str = "cmd:"; // a synthetic Start row: a configured search command
 static OPEN_CAT: Mutex<Option<crate::categories::Cat>> = Mutex::new(None); // the category expanded in Start
@@ -808,6 +809,55 @@ fn command_rows(q: &str) -> Vec<usize> {
     out
 }
 
+/// Inserts a synthetic `hdr:<letter>` row before each new letter of the A-Z list; folders keep their own rows.
+fn with_headers(apps: &mut Vec<(String, Vec<u16>)>, paths: &[String], rows: Vec<usize>, first: usize) -> Vec<usize> {
+    let mut out = Vec::with_capacity(rows.len() + 8);
+    let mut last: Option<char> = None;
+    for (pos, idx) in rows.into_iter().enumerate() {
+        if pos < first {
+            out.push(idx); // the pinned rows keep their places at the head of the list
+            continue;
+        }
+        let path = paths.get(idx).map(String::as_str).unwrap_or("");
+        if path.starts_with(GROUP) || path.starts_with(CAT_PREFIX) || path.starts_with(CALC_PREFIX) || path.starts_with(CMD_PREFIX) || path.starts_with(HDR_PREFIX) {
+            out.push(idx);
+            continue;
+        }
+        let letter = apps.get(idx).and_then(|a| a.0.chars().next()).map(|c| c.to_uppercase().next().unwrap_or(c)).filter(|c| c.is_alphanumeric());
+        if let Some(c) = letter {
+            if last != Some(c) {
+                let hpath = wide(&format!("{HDR_PREFIX}{c}"));
+                let hi = apps.iter().position(|a| a.1 == hpath).unwrap_or_else(|| {
+                    apps.push((c.to_string(), hpath));
+                    apps.len() - 1
+                });
+                out.push(hi);
+                last = Some(c);
+            }
+        }
+        out.push(idx);
+    }
+    out
+}
+
+/// The nearest row that is not a letter header: arrows, Home/End and PageUp/PageDown never stop on one.
+fn skip_headers(f: &[usize], mut i: usize, dir: isize) -> usize {
+    if f.is_empty() {
+        return usize::MAX;
+    }
+    i = i.min(f.len() - 1);
+    let apps = APPS.lock().unwrap();
+    let hdr = |k: usize| f.get(k).and_then(|&ai| apps.get(ai)).is_some_and(|a| wstr(&a.1).starts_with(HDR_PREFIX));
+    while hdr(i) {
+        let n = i as isize + dir;
+        if n < 0 || n as usize >= f.len() {
+            break;
+        }
+        i = n as usize;
+    }
+    i
+}
+
 fn filtered() -> Vec<usize> {
     let q = QUERY.with_borrow(|q| q.to_lowercase());
     let mut apps = APPS.lock().unwrap();
@@ -828,11 +878,13 @@ fn filtered() -> Vec<usize> {
                 })
             })
             .collect();
+        let pinned_n = v.len();
         if CATS.get() {
             return categories_list(&apps, v);
         }
         let paths: Vec<String> = apps.iter().map(|a| wstr(&a.1)).collect();
-        return grouped(&paths, v, &OPEN_GROUP.lock().unwrap());
+        let rows = grouped(&paths, v, &OPEN_GROUP.lock().unwrap());
+        return with_headers(&mut apps, &paths, rows, pinned_n);
     }
     // typed in the wrong layout: those matches come after the direct ones
     let fq = flip_layout(&q);
@@ -857,7 +909,7 @@ fn filtered() -> Vec<usize> {
         .enumerate()
         .filter(|(_, a)| {
             let p = wstr(&a.1);
-            !p.starts_with(GROUP) && !p.starts_with(CAT_PREFIX) && !p.starts_with(CALC_PREFIX) && !p.starts_with(CMD_PREFIX)
+            !p.starts_with(GROUP) && !p.starts_with(CAT_PREFIX) && !p.starts_with(CALC_PREFIX) && !p.starts_with(CMD_PREFIX) && !p.starts_with(HDR_PREFIX)
         })
         .filter_map(|(i, a)| {
             let path = wstr(&a.1);
@@ -1863,6 +1915,9 @@ unsafe fn launch(i: usize) -> bool {
         let t = t.to_string();
         return run_command(&t);
     }
+    if wstr(&app.1).starts_with(HDR_PREFIX) {
+        return false; // a section header is not a program
+    }
     if wstr(&app.1).starts_with("shell:") {
         bump_name(&app.0); // open() counts only .lnk files
     }
@@ -1875,7 +1930,7 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     let Some(lnk) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.1.clone())) else { return };
     let m = CreatePopupMenu();
     let path = wstr(&lnk);
-    if path.starts_with(GROUP) || path.starts_with(CAT_PREFIX) || path.starts_with(CALC_PREFIX) || path.starts_with(CMD_PREFIX) {
+    if path.starts_with(GROUP) || path.starts_with(CAT_PREFIX) || path.starts_with(CALC_PREFIX) || path.starts_with(CMD_PREFIX) || path.starts_with(HDR_PREFIX) {
         DestroyMenu(m);
         return;
     }
@@ -3010,6 +3065,13 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             continue;
                         }
                         let path = wstr(&app.1);
+                        if let Some(h) = path.strip_prefix(HDR_PREFIX) {
+                            fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.12), 0);
+                            SelectObject(dc, f_label);
+                            text(dc, h, RECT { left: rc.left + sc(10), right: rc.left + sc(40), ..*rc }, mix(pal().text, pal().dim, 0.15), DT_LEFT);
+                            SelectObject(dc, f_txt);
+                            continue;
+                        }
                         let folder = path.strip_prefix(GROUP);
                         // A category row: a tinted tile with the category's glyph, its name and how many apps it holds, and
                         // a chevron that unfolds them right below. Nothing else in the list looks like this.
@@ -3340,20 +3402,21 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_KEYDOWN if k == Kind::Start && (wp == VK_DOWN as usize || wp == VK_UP as usize) => {
-            // arrows move the row Enter opens; the list scrolls to keep it in view
+            // arrows move the row Enter opens; letter headers are skipped; the list scrolls to keep it in view
             let n = filtered().len();
             if n > 0 {
                 let cur = SEL.get();
-                let s = if wp == VK_DOWN as usize {
+                let mut s = if wp == VK_DOWN as usize {
                     if cur == usize::MAX { 0 } else { (cur + 1).min(n - 1) }
                 } else if cur == usize::MAX {
                     n - 1
                 } else {
                     cur.saturating_sub(1)
                 };
+                let f = filtered();
+                s = skip_headers(&f, s, if wp == VK_DOWN as usize { 1 } else { -1 });
                 SEL.set(s);
                 KNAV.set(true);
-                let f = filtered();
                 let (sw, sh) = size(Kind::Start);
                 let StartLayout { pins, rows, .. } = start_layout(&f, sw, sh);
                 if s < pins {
@@ -3366,24 +3429,23 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
         }
         WM_KEYDOWN if k == Kind::Start && (wp == VK_HOME as usize || wp == VK_END as usize || wp == VK_PRIOR as usize || wp == VK_NEXT as usize) => {
-            // Home/End/PageUp/PageDown jump through the list; the row stays visible like with the arrows
+            // Home/End/PageUp/PageDown jump through the list; headers are skipped like with the arrows
             let n = filtered().len();
             if n > 0 {
                 let f = filtered();
                 let (sw, sh) = size(Kind::Start);
                 let StartLayout { pins, rows, .. } = start_layout(&f, sw, sh);
                 let cur = SEL.get();
-                let s = if wp == VK_HOME as usize {
-                    pins.min(n - 1)
+                let (base, dir) = if wp == VK_HOME as usize {
+                    (pins.min(n - 1), 1)
                 } else if wp == VK_END as usize {
-                    n - 1
+                    (n - 1, -1)
                 } else if wp == VK_PRIOR as usize {
-                    if cur == usize::MAX { pins } else { cur.saturating_sub(rows as usize).max(pins) }
-                } else if cur == usize::MAX {
-                    pins
+                    (if cur == usize::MAX { pins } else { cur.saturating_sub(rows as usize).max(pins) }, -1)
                 } else {
-                    (cur + rows as usize).min(n - 1)
+                    (if cur == usize::MAX { pins } else { (cur + rows as usize).min(n - 1) }, 1)
                 };
+                let s = skip_headers(&f, base, dir);
                 SEL.set(s);
                 KNAV.set(true);
                 if s < pins {

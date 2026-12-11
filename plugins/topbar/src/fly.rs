@@ -1429,13 +1429,16 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     drop(apps);
                     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
                     let letters = crate::start_menu::index_letters(&refs, prefs.index_mode);
-                    if !letters.is_empty() && letters.len() <= rows as usize {
-                        let (x0, x1) = (w - 24, w - 6);
-                        let top = ly + 4;
-                        let cell = ((rows * 40 - 8) / letters.len() as i32).max(12);
-                        for (i, &c) in letters.iter().enumerate() {
-                            let y = top + i as i32 * cell;
-                            v.push((r(x0, y, x1, y + cell), Act::Letter(c)));
+                    if !letters.is_empty() {
+                        let area = rows * 40 - 8;
+                        let cell = (area / letters.len() as i32).clamp(9, 20);
+                        if cell * letters.len() as i32 <= area {
+                            let (x0, x1) = (w - 24, w - 6);
+                            let top = ly + 4;
+                            for (i, &c) in letters.iter().enumerate() {
+                                let y = top + i as i32 * cell;
+                                v.push((r(x0, y, x1, y + cell), Act::Letter(c)));
+                            }
                         }
                     }
                 }
@@ -3108,7 +3111,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         text(dc, glyph, *rc, pal().text, DT_CENTER);
                     }
                     Act::Letter(c) => {
-                        SelectObject(dc, f_label);
+                        SelectObject(dc, f_small);
                         text(dc, &c.to_string(), *rc, pal().dim, DT_CENTER | DT_VCENTER);
                         SelectObject(dc, f_txt);
                     }

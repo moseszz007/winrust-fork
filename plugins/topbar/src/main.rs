@@ -3671,17 +3671,17 @@ unsafe fn activate_app(aumid: &str) -> bool {
         ulog(&format!("  fallback shell spawn => {:?}", r.as_ref().map(|c| c.id()).map_err(|e| e.to_string())));
         return r.is_ok();
     }
-    // not elevated: COM activation works and can focus an existing window
-    let res = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
-        .and_then(|m| m.ActivateApplication(PCWSTR(wide(aumid).as_ptr()), PCWSTR::null(), ACTIVATEOPTIONS(0)));
-    ulog(&format!("  COM ActivateApplication => {:?}", res.as_ref().map(|_| ()).map_err(|e| e.code().0)));
-    if res.is_ok() {
-        return true;
-    }
+    // not elevated: the shell route is the reliable one (COM activation cloaks UWP windows on this system)
     let arg = format!(r"shell:AppsFolder\{aumid}");
     let r = Command::new("explorer.exe").arg(&arg).spawn();
-    ulog(&format!("  shell fallback => {:?}", r.as_ref().map(|c| c.id()).map_err(|e| e.to_string())));
-    r.is_ok()
+    ulog(&format!("  shell AppsFolder => {:?}", r.as_ref().map(|c| c.id()).map_err(|e| e.to_string())));
+    if r.is_ok() {
+        return true;
+    }
+    let res = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
+        .and_then(|m| m.ActivateApplication(PCWSTR(wide(aumid).as_ptr()), PCWSTR::null(), ACTIVATEOPTIONS(0)));
+    ulog(&format!("  COM fallback => {:?}", res.as_ref().map(|_| ()).map_err(|e| e.code().0)));
+    res.is_ok()
 }
 
 /// Opens a file, shortcut, URI or program with the desktop user's normal token: the bar itself may run elevated (see the
@@ -4837,24 +4837,13 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_millis(120));
                 }
             }
-            // Chromium web apps are not registered with the activation manager (it answers E_INVALIDARG): the shell opens
-            // them by their AppsFolder address, and this copy is already unelevated.
-            if is_pwa_id(&aumid) || aumid.contains("_crx_") {
-                let arg = format!(r"shell:AppsFolder\{aumid}");
-                let r = std::process::Command::new("explorer.exe").arg(&arg).spawn();
-                ulog(&format!("  PWA shell spawn => {:?}", r.as_ref().map(|c| c.id()).map_err(|e| e.to_string())));
-                std::thread::sleep(std::time::Duration::from_millis(400));
-                unsafe {
-                    if !fg.is_null() {
-                        DestroyWindow(fg);
-                    }
-                }
-                return;
-            }
-            use windows::Win32::UI::Shell::{ACTIVATEOPTIONS, ApplicationActivationManager, IApplicationActivationManager};
-            let res = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
-                .and_then(|m| m.ActivateApplication(PCWSTR(wide(&aumid).as_ptr()), PCWSTR::null(), ACTIVATEOPTIONS(0)));
-            ulog(&format!("  COM ActivateApplication => {:?}", res.as_ref().map(|_| ()).map_err(|e| e.code().0)));
+            // The shell route is the one that opens UWP and Chromium apps uncloaked: COM activation from a non-shell
+            // process leaves the window DWMWA_CLOAKED=2 even when it is not elevated. This copy is already de-elevated.
+            let arg = format!(r"shell:AppsFolder\{aumid}");
+            let w = wide(&arg);
+            let r = ShellExecuteW(null_mut(), wide("open").as_ptr(), w.as_ptr(), null(), null(), SW_SHOWNORMAL);
+            ulog(&format!("  ShellExecuteW AppsFolder => {}", r as isize));
+            std::thread::sleep(std::time::Duration::from_millis(700));
             unsafe {
                 if !fg.is_null() {
                     DestroyWindow(fg);

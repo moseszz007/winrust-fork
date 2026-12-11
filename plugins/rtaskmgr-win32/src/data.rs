@@ -49,6 +49,14 @@ pub fn push(q: &mut VecDeque<f32>, v: f32) {
     q.push_back(v);
 }
 
+/// First sample of a series: fill the window with the current value, so the graph starts as a calm flat line
+/// instead of one point that grows across the panel.
+fn prefill(q: &mut VecDeque<f32>, v: f32) {
+    if q.is_empty() {
+        q.resize(CAP - 1, v);
+    }
+}
+
 /// Ряды одного видеоадаптера.
 #[derive(Default)]
 pub struct GpuSeries {
@@ -107,7 +115,7 @@ struct HistAcc {
 
 pub struct Data {
     pub sys: System,
-    nets: Networks,
+    nets: Option<Networks>,
     pub procs: Vec<Proc>,
     ema: HashMap<u32, f32>,
     pub svcs: Vec<sys::Svc>,
@@ -132,6 +140,7 @@ pub struct Data {
     pub mem_pct: f32,
     pub ticks: u32,
     prev: Instant,
+    heavy: bool, // PDH counters and the ETW session are created after the window is shown
     pub is_admin: bool,
     pub efficiency: std::collections::HashSet<u32>, // процессы, которым мы включили режим эффективности
     pub suspended: std::collections::HashSet<u32>,  // процессы, которые мы приостановили
@@ -166,18 +175,13 @@ pub fn group_key(name: &str) -> String {
 impl Data {
     pub fn new(cfg: store::Settings) -> Data {
         let is_admin = sys::is_admin();
-        let mut d = Data::new_inner(cfg, is_admin);
-        d.gpus = gpu::adapters()
-            .into_iter()
-            .map(|a| GpuState { reg: hw::gpu_registry(&a.name), adapter: a, util: 0.0, ded_used: 0, shr_used: 0, temp: None, series: GpuSeries::default() })
-            .collect();
-        d
+        Data::new_inner(cfg, is_admin)
     }
 
     fn new_inner(cfg: store::Settings, is_admin: bool) -> Data {
         Data {
             sys: System::new().expect("sysinfo"),
-            nets: Networks::new_with_refreshed_list().expect("сетевые интерфейсы"),
+            nets: None,
             procs: vec![],
             ema: HashMap::new(),
             svcs: vec![],
@@ -188,25 +192,26 @@ impl Data {
             rules: cfg.rules.clone(),
             rule_cnt: HashMap::new(),
             acc: HistAcc::default(),
-            etw: if is_admin && cfg.etw { net::start() } else { None },
+            etw: None,
             cfg,
             sig: suspect::SigCache::new(),
             susp_info: HashMap::new(),
             net: HashMap::new(),
-            perf: perf::Perf::new(),
+            perf: None,
             sample: perf::Sample::default(),
-            sysinfo: perf::static_info(),
+            sysinfo: Default::default(),
             meminfo: perf::MemInfo::default(),
             res: ResCache::new(),
             cpu_total: 0.0,
             mem_pct: 0.0,
             ticks: 0,
+            heavy: false,
             prev: Instant::now(),
             is_admin,
             efficiency: Default::default(),
             suspended: Default::default(),
             disk_total: 0,
-            hw_mem: hw::memory_hw(),
+            hw_mem: Default::default(),
             gpus: vec![],
             disks: vec![],
             nics: vec![],
@@ -229,8 +234,29 @@ impl Data {
         self.hist = store::read_history(3000);
     }
 
+    /// PDH counters and ETW are expensive (wildcard counters enumerate devices): create them once, after the window
+    /// is already visible, so the reveal is instant.
+    pub fn init_heavy(&mut self) {
+        if self.heavy {
+            return;
+        }
+        self.heavy = true;
+        self.nets = Networks::new_with_refreshed_list().ok();
+        self.gpus = gpu::adapters()
+            .into_iter()
+            .map(|a| GpuState { reg: hw::gpu_registry(&a.name), adapter: a, util: 0.0, ded_used: 0, shr_used: 0, temp: None, series: GpuSeries::default() })
+            .collect();
+        self.sysinfo = perf::static_info();
+        self.hw_mem = hw::memory_hw();
+        self.perf = perf::Perf::new();
+        if self.is_admin && self.cfg.etw {
+            self.etw = net::start();
+        }
+    }
+
     /// Один такт обновления. Возвращает сообщения от правил (их показывает интерфейс).
     pub fn refresh(&mut self) -> Vec<String> {
+        self.init_heavy();
         let dt = self.prev.elapsed().as_secs_f64().clamp(0.3, 5.0);
         self.prev = Instant::now();
         // seconds this tick stands for: 1 while the window is shown, ~5 in the tray (rules and history count seconds, not ticks)
@@ -246,7 +272,9 @@ impl Data {
             .with_exe(UpdateKind::OnlyIfNotSet)
             .with_cmd(UpdateKind::OnlyIfNotSet);
         self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-        self.nets.refresh(true);
+        if let Some(n) = self.nets.as_mut() {
+            n.refresh(true);
+        }
 
         self.cpu_total = if first { 0.0 } else { self.sys.global_cpu_usage() };
         let (used, total) = (self.sys.used_memory(), self.sys.total_memory().max(1));
@@ -367,7 +395,9 @@ impl Data {
         // ---- ряды для графиков ----
         let (rx, tx) = self.sample.net.as_ref().map_or_else(
             || {
-                let r = self.nets.iter().fold((0u64, 0u64), |a, (_, n)| (a.0 + n.received(), a.1 + n.transmitted()));
+                let r = self.nets.as_ref().map_or((0u64, 0u64), |nets| {
+                    nets.iter().fold((0u64, 0u64), |a, (_, n)| (a.0 + n.received(), a.1 + n.transmitted()))
+                });
                 (r.0 as f64 / dt, r.1 as f64 / dt)
             },
             |n| (n.rx, n.tx),
@@ -375,17 +405,25 @@ impl Data {
         let per_core: Vec<f32> = self.sys.cpus().iter().map(|c| c.usage()).collect();
         if !first {
             let s = &mut self.series;
+            prefill(&mut s.cpu, self.cpu_total);
             push(&mut s.cpu, self.cpu_total);
+            prefill(&mut s.mem, self.mem_pct);
             push(&mut s.mem, self.mem_pct);
+            prefill(&mut s.disk, self.sample.disk_active);
             push(&mut s.disk, self.sample.disk_active);
+            prefill(&mut s.rd, (self.sample.disk_read / 1_048_576.0) as f32);
             push(&mut s.rd, (self.sample.disk_read / 1_048_576.0) as f32);
+            prefill(&mut s.wr, (self.sample.disk_write / 1_048_576.0) as f32);
             push(&mut s.wr, (self.sample.disk_write / 1_048_576.0) as f32);
+            prefill(&mut s.rx, (rx * 8.0 / 1000.0) as f32);
             push(&mut s.rx, (rx * 8.0 / 1000.0) as f32);
+            prefill(&mut s.tx, (tx * 8.0 / 1000.0) as f32);
             push(&mut s.tx, (tx * 8.0 / 1000.0) as f32);
+            prefill(&mut s.gpu, self.sample.gpu_total);
             push(&mut s.gpu, self.sample.gpu_total);
-            let _ = &s;
             s.cores.resize_with(per_core.len(), VecDeque::new);
             for (q, v) in s.cores.iter_mut().zip(per_core) {
+                prefill(q, v);
                 push(q, v);
             }
         }
@@ -648,7 +686,8 @@ mod tests {
         d.refresh();
         assert!(d.procs.len() > 20);
         assert!(d.procs.iter().any(|p| p.pid == std::process::id()));
-        assert_eq!(d.series.cpu.len(), 1); // первый замер отбрасывается
+        assert_eq!(d.series.cpu.len(), CAP); // первый замер отбрасывается, второй заполняет всё окно текущим значением
+        assert!(d.series.cpu.iter().all(|v| (*v - d.cpu_total).abs() < 0.01));
         assert!(d.meminfo.processes > 0);
         assert!(!d.hints().is_empty());
     }

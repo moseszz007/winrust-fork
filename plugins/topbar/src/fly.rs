@@ -197,11 +197,11 @@ unsafe fn recent_icon(path: &str, px: i32) -> HICON {
 /// The Start layout: pinned grid, the Recommended block, then the all-apps list.
 fn start_layout(f: &[usize], w: i32, h: i32) -> StartLayout {
     let typed = !QUERY.with_borrow(|q| q.is_empty());
+    let m = crate::start_ui::metrics(&appearance_cfg());
     let pins = if typed { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(18) };
     let grid_rows = (pins as i32 + START_COLS - 1) / START_COLS;
-    let grid_h = grid_rows * 88;
+    let grid_h = grid_rows * m.tile_h;
     let rec_n = if typed { 0 } else { recent::count() };
-    // three rows of two when the grid is one row high, fewer when it grows, none when it fills the panel
     let rec_rows = if rec_n == 0 {
         0
     } else if pins <= START_COLS as usize {
@@ -211,36 +211,37 @@ fn start_layout(f: &[usize], w: i32, h: i32) -> StartLayout {
     } else {
         0
     };
-    let rec_y = if pins > 0 { 84 + grid_h + 26 } else { 84 };
-    let rec_bottom = if rec_rows > 0 { rec_y + 22 + rec_rows * 36 } else { rec_y };
+    let rec_y = if pins > 0 { m.header_y + grid_h + m.section_gap } else { m.header_y };
+    let rec_bottom = if rec_rows > 0 { rec_y + m.rec_header_h + rec_rows * m.rec_row_h } else { rec_y };
     let list_y = if typed {
-        66
+        m.typed_list_y
     } else if rec_rows > 0 {
-        rec_bottom + 38
+        rec_bottom + m.list_gap
     } else if pins > 0 {
-        84 + grid_h + 26
+        m.header_y + grid_h + m.section_gap
     } else {
-        84
+        m.header_y
     };
-    let rows = ((h - list_y - 64) / 40).max(1);
+    let rows = ((h - list_y - m.list_bottom) / m.list_row_h).max(1);
     let _ = w;
     StartLayout { pins, rec_y, rec_rows, list_y, rows }
 }
 
 /// A pinned app's grid cell: six columns across the panel.
 fn pin_cell(i: usize, w: i32) -> RECT {
-    let cell = (w - 40 - (START_COLS - 1) * 8) / START_COLS;
+    let m = crate::start_ui::metrics(&appearance_cfg());
+    let cell = (w - m.pad_x * 2 - (START_COLS - 1) * m.grid_gap) / START_COLS;
     let (col, row) = ((i as i32) % START_COLS, (i as i32) / START_COLS);
-    r(20 + col * (cell + 8), 84 + row * 88, 20 + col * (cell + 8) + cell, 84 + row * 88 + 88)
+    r(m.pad_x + col * (cell + m.grid_gap), m.header_y + row * m.tile_h, m.pad_x + col * (cell + m.grid_gap) + cell, m.header_y + row * m.tile_h + m.tile_h)
 }
 
 /// A recent document's cell: two columns of 36 px rows.
 fn rec_cell(i: usize, w: i32, ly: i32) -> RECT {
-    let gap = 12;
-    let cw = (w - 40 - gap) / 2;
+    let m = crate::start_ui::metrics(&appearance_cfg());
+    let cw = (w - m.pad_x * 2 - m.rec_gap) / 2;
     let (col, row) = ((i % 2) as i32, (i / 2) as i32);
-    let (x, y) = (20 + col * (cw + gap), ly + 22 + row * 36);
-    r(x, y, x + cw, y + 34)
+    let (x, y) = (m.pad_x + col * (cw + m.rec_gap), ly + m.rec_header_h + row * m.rec_row_h);
+    r(x, y, x + cw, y + m.rec_item_h)
 }
 
 /// Left edge of Start's footer buttons: the system places and the +, left of the four power buttons.
@@ -465,6 +466,7 @@ static CAT_PREFS: Mutex<Option<crate::start_menu::CategoryPrefs>> = Mutex::new(N
 static POWERS: Mutex<Option<Vec<PowerAction>>> = Mutex::new(None); // footer power buttons, reloaded when Start opens
 static SEARCH: Mutex<Option<crate::start_menu::SearchSettings>> = Mutex::new(None); // calculator toggle and suggestion cap, reloaded when Start opens
 static BOTTOM: Mutex<Option<BottomBar>> = Mutex::new(None); // profile and system places, reloaded when Start opens
+static APPEARANCE: Mutex<Option<crate::start_menu::Appearance>> = Mutex::new(None); // Start density/opacity/accent, reloaded when Start opens
 
 fn bottom_cfg() -> BottomBar {
     let mut g = BOTTOM.lock().unwrap();
@@ -473,6 +475,13 @@ fn bottom_cfg() -> BottomBar {
 
 fn bottom_reload() {
     *BOTTOM.lock().unwrap() = Some(crate::start_menu::bottom_prefs());
+}
+fn appearance_cfg() -> crate::start_menu::Appearance {
+    let mut g = APPEARANCE.lock().unwrap();
+    g.get_or_insert_with(crate::start_menu::appearance).clone()
+}
+fn appearance_reload() {
+    *APPEARANCE.lock().unwrap() = Some(crate::start_menu::appearance());
 }
 
 fn search_cfg() -> crate::start_menu::SearchSettings {
@@ -1492,13 +1501,14 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             let f = filtered();
             let StartLayout { pins, rec_y, rec_rows, list_y: ly, rows } = start_layout(&f, w, h);
             let s = SCROLL.get();
+            let m = crate::start_ui::metrics(&appearance_cfg());
             let mut v: Vec<(RECT, Act)> = (0..pins).map(|i| (pin_cell(i, w), Act::App(i))).collect();
             if QUERY.with_borrow(|q| q.is_empty()) {
                 v.extend((0..(rec_rows * 2).min(recent::count() as i32)).map(|i| (rec_cell(i as usize, w, rec_y), Act::Recent(i as usize))));
             }
             v.extend((0..rows).filter_map(|i| {
                 let j = pins + s + i as usize;
-                (j < f.len()).then(|| (r(12, ly + 40 * i, w - 12, ly + 40 * (i + 1)), Act::App(j)))
+                (j < f.len()).then(|| (r(m.list_pad_x, ly + m.list_row_h * i, w - m.list_pad_x, ly + m.list_row_h * (i + 1)), Act::App(j)))
             }));
             if QUERY.with_borrow(|q| q.is_empty()) {
                 let (list, cats) = view_pills(w, ly);
@@ -1537,7 +1547,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
                     let letters = crate::start_menu::index_letters(&refs, prefs.index_mode);
                     if !letters.is_empty() {
-                        let area = rows * 40 - 8;
+                        let area = rows * m.list_row_h - 8;
                         let cell = (area / letters.len() as i32).clamp(9, 20);
                         if cell * letters.len() as i32 <= area {
                             let (x0, x1) = (w - 24, w - 6);
@@ -1739,7 +1749,8 @@ unsafe fn anim_step(hw: HWND) {
     } else if hw == FH.get() {
         let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
         let p = 1.0 - (1.0 - t).powi(3);
-        SetLayeredWindowAttributes(hw, 0, (p * 255.0) as u8, LWA_ALPHA);
+        let op = if FLY.get() == Some(Kind::Start) { appearance_cfg().transparency.clamp(15, 100) as f32 / 100.0 } else { 1.0 };
+        SetLayeredWindowAttributes(hw, 0, (p * 255.0 * op) as u8, LWA_ALPHA);
         let (x, y) = FIN.get();
         SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if t >= 1.0 {
@@ -1846,6 +1857,7 @@ pub fn toggle(k: Kind) {
                 powers_reload(); // the footer's buttons may have changed on disk
                 search_reload(); // the calculator toggle and the suggestion cap may have changed on disk
                 bottom_reload(); // the profile and the system places may have changed on disk
+                appearance_reload(); // density, opacity and accent may have changed on disk
                 std::thread::spawn(load_apps); // apps installed since the last open show up (the panel repaints every second)
             }
             _ => {}

@@ -462,7 +462,7 @@ fn normalize(cfg: &mut StartConfig) {
     });
     cfg.recommended.max_items = cfg.recommended.max_items.clamp(1, 8);
     cfg.search.max_suggestions = cfg.search.max_suggestions.clamp(1, 16);
-    cfg.appearance.transparency = cfg.appearance.transparency.min(100);
+    cfg.appearance.transparency = cfg.appearance.transparency.clamp(15, 100);
 }
 
 #[cfg(test)]

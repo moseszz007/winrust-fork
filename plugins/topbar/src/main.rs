@@ -43,6 +43,7 @@ mod categories; // Start's categories: which known program belongs where
 mod thumbs;
 mod wmi;
 #[allow(dead_code)] mod start_menu;
+mod start_ui;
 mod calc;
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
 use windows::{

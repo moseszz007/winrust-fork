@@ -199,6 +199,17 @@ fn main() {
         .size((300, 20))
         .build(&mut search)
         .unwrap();
+    // the pill is painted by the parent: a native border/client edge inside it is a light rectangle that flickers
+    if let Some(h) = search.handle.hwnd() {
+        unsafe {
+            use winapi::um::winuser::*;
+            let s = GetWindowLongPtrW(h, GWL_STYLE);
+            SetWindowLongPtrW(h, GWL_STYLE, s & !(WS_BORDER as isize));
+            let e = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, e & !(WS_EX_CLIENTEDGE as isize));
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        }
+    }
     #[allow(deprecated)] // the plain WM_TIMER is all a 1-second refresh needs; AnimationTimer runs its own thread
     let mut timer = nwg::Timer::default();
     #[allow(deprecated)]

@@ -185,9 +185,14 @@ fn main() {
     // over its rectangle on every hover repaint and the edit flickers
     if let Some(h) = win.handle.hwnd() {
         unsafe {
-            use winapi::um::winuser::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CLIPCHILDREN};
+            use winapi::um::winuser::*;
             let style = GetWindowLongPtrW(h, GWL_STYLE);
             SetWindowLongPtrW(h, GWL_STYLE, style | WS_CLIPCHILDREN as isize);
+            // composite the whole window: a native child (the search edit) otherwise flickers a light line while the
+            // parent repaints the band around it
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_COMPOSITED as isize);
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
         }
     }
     let mut search = nwg::TextInput::default();

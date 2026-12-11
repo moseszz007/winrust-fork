@@ -240,6 +240,14 @@ pub fn toggle_pin(path: &str) -> bool {
     added
 }
 
+/// Removes the app from any pinned folder. true = it was in one.
+pub fn remove_from_folder(path: &str) -> bool {
+    let mut cfg = load();
+    let removed = cfg.remove_folder_app(path);
+    if removed { let _ = save(&cfg); }
+    removed
+}
+
 /// The Start view last chosen by the user.
 pub fn view_categories() -> bool {
     load().categories.view == StartView::Categories
@@ -473,6 +481,18 @@ impl StartConfig {
             true
         }
     }
+
+    pub fn remove_folder_app(&mut self, path: &str) -> bool {
+        let mut removed = false;
+        for p in &mut self.pins {
+            if let PinnedEntry::Folder(f) = p {
+                let before = f.apps.len();
+                f.apps.retain(|a| !a.path.eq_ignore_ascii_case(path));
+                removed |= f.apps.len() != before;
+            }
+        }
+        removed
+    }
 }
 
 fn normalize(cfg: &mut StartConfig) {
@@ -613,5 +633,19 @@ mod tests {
         cfg.appearance.transparency = 250;
         normalize(&mut cfg);
         assert_eq!(cfg.appearance.transparency, 100);
+    }
+
+    #[test]
+    fn remove_app_from_folder() {
+        let mut cfg = StartConfig::default();
+        cfg.pins.push(PinnedEntry::Folder(Folder {
+            id: "f".into(),
+            name: "F".into(),
+            apps: vec![App { path: r"C:\x\a.exe".into(), ..Default::default() }],
+            ..Default::default()
+        }));
+        assert!(cfg.remove_folder_app(r"c:\X\A.EXE"));
+        match &cfg.pins[0] { PinnedEntry::Folder(f) => assert!(f.apps.is_empty()), _ => panic!() }
+        assert!(!cfg.remove_folder_app(r"C:\x\a.exe"));
     }
 }

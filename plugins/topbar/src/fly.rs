@@ -49,6 +49,7 @@ enum Act {
     NoteOpen(u32), // read it in full (#339)
     NoteClear,
     App(usize), // index into the filtered list
+    Folder(usize),
     StartView(u8), // Start's header switch: 0 = the A–Z list, 1 = categories
     Recent(usize), // a recent document in the Recommended block
     SysIcon(usize), // a system place in Start's footer
@@ -179,11 +180,13 @@ const START_COLS: i32 = 6;
 
 /// Where everything in Start sits this frame.
 struct StartLayout {
-    pins: usize,   // pinned tiles drawn in the grid
-    rec_y: i32,    // top of the "Recommended" block (its header row)
-    rec_rows: i32, // rows of recent items, 0 = the block is hidden
-    list_y: i32,   // top of the first "All apps" row
-    rows: i32,     // "All apps" rows that fit
+    pins: usize,    // app tiles
+    folders: usize, // folder tiles
+    slots: usize,   // pins + folders, grid cells
+    rec_y: i32,
+    rec_rows: i32,
+    list_y: i32,
+    rows: i32,
 }
 
 /// A recent document's icon at the drawn size, loaded once per path.
@@ -199,32 +202,34 @@ fn start_layout(f: &[usize], w: i32, h: i32) -> StartLayout {
     let typed = !QUERY.with_borrow(|q| q.is_empty());
     let m = crate::start_ui::metrics(&appearance_cfg());
     let pins = if typed { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(18) };
-    let grid_rows = (pins as i32 + START_COLS - 1) / START_COLS;
+    let folders = if typed { 0 } else { FOLDERS.lock().unwrap().len().min(18usize.saturating_sub(pins)) };
+    let slots = pins + folders;
+    let grid_rows = (slots as i32 + START_COLS - 1) / START_COLS;
     let grid_h = grid_rows * m.tile_h;
     let rec_n = if typed { 0 } else { recent::count() };
     let rec_rows = if rec_n == 0 {
         0
-    } else if pins <= START_COLS as usize {
+    } else if slots <= START_COLS as usize {
         ((rec_n.min(6) as i32) + 1) / 2
-    } else if pins <= 2 * START_COLS as usize {
+    } else if slots <= 2 * START_COLS as usize {
         ((rec_n.min(4) as i32) + 1) / 2
     } else {
         0
     };
-    let rec_y = if pins > 0 { m.header_y + grid_h + m.section_gap } else { m.header_y };
+    let rec_y = if slots > 0 { m.header_y + grid_h + m.section_gap } else { m.header_y };
     let rec_bottom = if rec_rows > 0 { rec_y + m.rec_header_h + rec_rows * m.rec_row_h } else { rec_y };
     let list_y = if typed {
         m.typed_list_y
     } else if rec_rows > 0 {
         rec_bottom + m.list_gap
-    } else if pins > 0 {
+    } else if slots > 0 {
         m.header_y + grid_h + m.section_gap
     } else {
         m.header_y
     };
     let rows = ((h - list_y - m.list_bottom) / m.list_row_h).max(1);
     let _ = w;
-    StartLayout { pins, rec_y, rec_rows, list_y, rows }
+    StartLayout { pins, folders, slots, rec_y, rec_rows, list_y, rows }
 }
 
 /// A pinned app's grid cell: six columns across the panel.
@@ -694,13 +699,35 @@ fn score(name: &str, q: &str) -> Option<u8> {
 // ---------- apps pinned to the Start panel (empty at first; added from right-click menus) ----------
 
 static PINNED: Mutex<Vec<String>> = Mutex::new(Vec::new()); // paths of .lnk / .exe files, in the order they were added
+#[derive(Clone)]
+#[allow(dead_code)]
+struct FolderTile {
+    id: String,
+    name: String,
+    apps: Vec<String>,
+}
+static FOLDERS: Mutex<Vec<FolderTile>> = Mutex::new(Vec::new());
 
 static MIX_SESS: Mutex<Vec<crate::audio::AppSession>> = Mutex::new(Vec::new()); // rows of the open mixer
 const MIX_ROWS: usize = 6;
 const MIX_ROW_H: i32 = 54;
 
 fn pinned_load() {
-    *PINNED.lock().unwrap() = crate::start_menu::pinned_paths();
+    let cfg = crate::start_menu::load();
+    let mut pinned = Vec::new();
+    let mut folders = Vec::new();
+    for e in cfg.pins {
+        match e {
+            crate::start_menu::PinnedEntry::App(a) => pinned.push(a.path),
+            crate::start_menu::PinnedEntry::Folder(f) => folders.push(FolderTile {
+                id: f.id,
+                name: f.name,
+                apps: f.apps.into_iter().map(|a| a.path).collect(),
+            }),
+        }
+    }
+    *PINNED.lock().unwrap() = pinned;
+    *FOLDERS.lock().unwrap() = folders;
 }
 
 pub(crate) fn wstr(w: &[u16]) -> String {
@@ -708,7 +735,10 @@ pub(crate) fn wstr(w: &[u16]) -> String {
 }
 
 pub fn start_pinned(path: &str) -> bool {
-    PINNED.lock().unwrap().iter().any(|p| p.eq_ignore_ascii_case(path))
+    if PINNED.lock().unwrap().iter().any(|p| p.eq_ignore_ascii_case(path)) {
+        return true;
+    }
+    FOLDERS.lock().unwrap().iter().any(|f| f.apps.iter().any(|p| p.eq_ignore_ascii_case(path)))
 }
 
 /// Files dropped on the open Start panel are added to it; the panel stays open and the new row pulses.
@@ -758,10 +788,13 @@ pub fn note(s: &str) {
     NOTE.set(s.to_string());
 }
 
-/// Adds the app to the Start panel, or removes it when it is already there.
 pub fn start_toggle(path: &str) {
+    if crate::start_menu::remove_from_folder(path) {
+        pinned_load();
+        return;
+    }
     crate::start_menu::toggle_pin(path);
-    *PINNED.lock().unwrap() = crate::start_menu::pinned_paths();
+    pinned_load();
 }
 
 static EXE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1506,10 +1539,11 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         }
         Kind::Start => {
             let f = filtered();
-            let StartLayout { pins, rec_y, rec_rows, list_y: ly, rows } = start_layout(&f, w, h);
+            let StartLayout { pins, folders, rec_y, rec_rows, list_y: ly, rows, .. } = start_layout(&f, w, h);
             let s = SCROLL.get();
             let m = crate::start_ui::metrics(&appearance_cfg());
             let mut v: Vec<(RECT, Act)> = (0..pins).map(|i| (pin_cell(i, w), Act::App(i))).collect();
+            v.extend((0..folders).map(|j| (pin_cell(pins + j, w), Act::Folder(j))));
             if QUERY.with_borrow(|q| q.is_empty()) {
                 v.extend((0..(rec_rows * 2).min(recent::count() as i32)).map(|i| (rec_cell(i as usize, w, rec_y), Act::Recent(i as usize))));
             }
@@ -2092,6 +2126,30 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     close();
 }
 
+unsafe fn folder_menu(hw: HWND, j: usize, x: i32, y: i32) {
+    let Some((name, apps)) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())) else { return };
+    let m = CreatePopupMenu();
+    if apps.is_empty() {
+        AppendMenuW(m, MF_STRING | MF_GRAYED, 1, wide("(пусто)").as_ptr());
+    } else {
+        for (i, app) in apps.iter().enumerate() {
+            let label = std::path::Path::new(app).file_stem().unwrap_or_default().to_string_lossy().to_string();
+            let label = if label.is_empty() { app.clone() } else { label };
+            AppendMenuW(m, MF_STRING, 100 + i, wide(&label).as_ptr());
+        }
+    }
+    let mut pt = POINT { x, y };
+    ClientToScreen(hw, &mut pt);
+    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
+    DestroyMenu(m);
+    if cmd >= 100 {
+        if let Some(app) = apps.get((cmd - 100) as usize) {
+            open(&wide(app));
+        }
+    }
+    let _ = name;
+}
+
 unsafe fn run_act(a: Act, rect: RECT, x: i32) {
     match a {
         Act::VolSlide | Act::BrightSlide => {
@@ -2309,6 +2367,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 close();
             }
         }
+        Act::Folder(j) => folder_menu(FH.get(), j, (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2),
         Act::Recent(i) => {
             let path = recent::list().get(i).map(|it| it.path.clone());
             if let Some(p) = path {
@@ -3159,11 +3218,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 SelectObject(dc, f_txt);
             }
             let f = filtered();
-            let StartLayout { pins, rec_y, rec_rows, list_y: ly, rows: _rows } = start_layout(&f, w, h);
+            let StartLayout { pins, slots, rec_y, rec_rows, list_y: ly, rows: _rows, .. } = start_layout(&f, w, h);
             let q_empty = q.is_empty();
             if q_empty {
                 SelectObject(dc, f_semi);
-                if pins > 0 {
+                if slots > 0 {
                     text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 58, w - 24, 82), pal().text, DT_LEFT);
                 }
                 if rec_rows > 0 {
@@ -3366,6 +3425,27 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         text(dc, &kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_txt);
                     }
+                    Act::Folder(j) => {
+                        let (name, apps) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())).unwrap_or_default();
+                        g(*a, *rc, pal().bg, pal().hover, sc(8));
+                        let sz = sc(30);
+                        let ix = rc.left + (rc.right - rc.left - sz) / 2;
+                        let first = apps.first().cloned().unwrap_or_default();
+                        let ic = if first.is_empty() { null_mut() } else { start_icon(&wide(&first), sz) };
+                        if !ic.is_null() {
+                            DrawIconEx(dc, ix, rc.top + sc(8), ic, sz, sz, 0, null_mut(), DI_NORMAL);
+                        } else {
+                            SelectObject(dc, f_glyph);
+                            text(dc, "\u{E8B7}", RECT { left: ix, top: rc.top + sc(8), right: ix + sz, bottom: rc.top + sc(8) + sz }, pal().accent, DT_CENTER);
+                            SelectObject(dc, f_txt);
+                        }
+                        let label = if name.is_empty() { t!("Папка", "Folder", ja: "フォルダー", pt: "Pasta", zh: "文件夹").to_string() } else { name };
+                        SelectObject(dc, f_txt);
+                        text_wrap(dc, &label, RECT { left: rc.left + sc(4), top: rc.bottom - sc(26), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
+                        SelectObject(dc, f_small);
+                        text(dc, &apps.len().to_string(), RECT { left: rc.right - sc(22), top: rc.top + sc(2), right: rc.right - sc(4), bottom: rc.top + sc(18) }, pal().dim, DT_RIGHT);
+                        SelectObject(dc, f_txt);
+                    }
                     Act::Recent(i) => {
                         let items = recent::list();
                         let Some(it) = items.get(i) else { continue };
@@ -3558,6 +3638,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
+                (Kind::Start, Some((_, Act::Folder(j)))) => folder_menu(hw, j, x, y),
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
                 (Kind::Start, Some((_, Act::SysIcon(i)))) => sysicons::menu(hw, i),
                 (Kind::Start, Some((_, Act::Power(PowerAction::Restart)))) => {

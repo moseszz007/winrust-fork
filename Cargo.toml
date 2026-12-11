@@ -41,7 +41,6 @@ members = [
     "plugins/topbar",
     "plugins/rtaskmgr-win32",
     "plugins/rs-du",
-    "plugins/rust-explorer",
     "plugins/rs-shell",
     "plugins/wiztree",
     "plugins/photoview",

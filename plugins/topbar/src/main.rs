@@ -2997,6 +2997,13 @@ unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
     DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
+/// Multi-line variant: wraps at spaces (a pinned tile's long name); only a single too-wide word gets an ellipsis.
+unsafe fn text_wrap(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
+    SetTextColor(dc, c);
+    let w = wide(s);
+    DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
 unsafe fn icon_of(h: HWND) -> HICON {
     for which in [1usize, 2] {
         // ICON_BIG, ICON_SMALL2

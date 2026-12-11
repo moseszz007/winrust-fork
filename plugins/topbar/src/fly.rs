@@ -2974,9 +2974,15 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let row_sel = sel && i >= pins; // the pinned grid is not "selected" the way a list row is
                         if pulse > 0.0 || row_sel {
                             BUSY.set(BUSY.get() || pulse > 0.0);
-                            fill(dc, *rc, mix(if row_sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
+                            fill(dc, *rc, mix(if row_sel { mix(pal().bg, pal().accent, 0.16) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
                         }
-                        g(*a, *rc, if row_sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if row_sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
+                        g(*a, *rc, if row_sel { mix(pal().bg, pal().accent, 0.16) } else { pal().bg }, if row_sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
+                        if row_sel {
+                            let b = mix(pal().bg, pal().accent, 0.32);
+                            fill(dc, RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + 1 }, b, 0);
+                            fill(dc, RECT { left: rc.left, top: rc.bottom - 1, right: rc.right, bottom: rc.bottom }, b, 0);
+                            fill(dc, RECT { left: rc.right - 1, top: rc.top, right: rc.right, bottom: rc.bottom }, b, 0);
+                        }
                         let ic = icon_of_path(&app.1);
                         if i < pins {
                             // pinned app: a tile in the grid, icon over a centred label
@@ -2985,9 +2991,13 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             let ic = start_icon(&app.1, sz);
                             if !ic.is_null() {
                                 DrawIconEx(dc, ix, rc.top + sc(10), ic, sz, sz, 0, null_mut(), DI_NORMAL);
+                            } else {
+                                SelectObject(dc, f_glyph);
+                                text(dc, "\u{E7C3}", RECT { left: ix, top: rc.top + sc(10), right: ix + sz, bottom: rc.top + sc(10) + sz }, pal().dim, DT_CENTER);
+                                SelectObject(dc, f_txt);
                             }
                             SelectObject(dc, f_txt);
-                            text(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(46), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                            text_wrap(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(46), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
                             continue;
                         }
                         let path = wstr(&app.1);
@@ -3022,12 +3032,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             // an alphabetical rail: the letter once, a hairline above each new letter
                             let new_letter = letter(i) != if i > pins { letter(i - 1) } else { None };
                             if new_letter {
-                                fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.09), 0);
-                                SelectObject(dc, f_label);
+                                fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.12), 0);
                                 if let Some(c) = letter(i) {
-                                    text(dc, &c.to_string(), RECT { left: rc.left + sc(10), right: rc.left + sc(34), ..*rc }, pal().dim, DT_LEFT);
+                                    let chip = RECT { left: rc.left + sc(10), top: rc.top + sc(3), right: rc.left + sc(34), bottom: rc.top + sc(23) };
+                                    fill(dc, chip, mix(pal().bg, pal().text, 0.07), sc(6));
+                                    SelectObject(dc, f_label);
+                                    text(dc, &c.to_string(), chip, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+                                    SelectObject(dc, f_txt); // the row's own name must not inherit the rail's face
                                 }
-                                SelectObject(dc, f_txt); // the row's own name must not inherit the rail's face
                             }
                         } else if folder.is_some() {
                             fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.09), 0);
@@ -3054,6 +3066,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         } else if !ic.is_null() {
                             let sz = if in_cats { sc(20) } else { icon_px() };
                             DrawIconEx(dc, ix, (rc.top + rc.bottom - sz) / 2, ic, sz, sz, 0, null_mut(), DI_NORMAL);
+                        } else {
+                            SelectObject(dc, f_glyph);
+                            text(dc, "\u{E7C3}", RECT { left: ix, right: ix + sc(28), ..*rc }, pal().dim, DT_CENTER);
+                            SelectObject(dc, f_txt);
                         }
                         if sel {
                             fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
@@ -3117,6 +3133,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     }
                     _ => {}
                 }
+            }
+            let fp = powers().len() as i32;
+            if fp > 0 {
+                let sx = w - 16 - fp * 44 - sc(6);
+                fill(dc, RECT { left: sx, top: h - sc(46), right: sx + 1, bottom: h - sc(18) }, pal().line, 0);
             }
             // profile bar: avatar, name, and the note / "click again" hint in place of the name
             let prof = bottom_cfg().profile;

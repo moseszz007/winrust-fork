@@ -164,7 +164,7 @@ fn main() {
 
     let mut win = nwg::Window::default();
     nwg::Window::builder()
-        .flags(if hidden { nwg::WindowFlags::MAIN_WINDOW } else { nwg::WindowFlags::MAIN_WINDOW | nwg::WindowFlags::VISIBLE })
+        .flags(nwg::WindowFlags::MAIN_WINDOW) // built hidden: the ready UI is painted before the first reveal
         .icon(Some(&icon_big))
         .size((cfg.size.0 as i32, cfg.size.1 as i32))
         .position(cfg.pos)
@@ -338,9 +338,17 @@ fn main() {
             _ => {}
         }
     });
-    // started by a hotkey or another process: Windows may keep it behind the app in front (#272)
-    if app.win.visible() && let Some(h) = app.win.handle.hwnd() {
-        winrust_common::fg::force(h as _);
+    if !hidden {
+        // The window was built hidden: paint the ready UI (and give the class a dark background) before revealing it,
+        // so there is no white frame and no empty first paint.
+        if let Some(h) = app.win.handle.hwnd() {
+            let bg = app.ui.borrow().th.bg.c();
+            unsafe {
+                let brush = winapi::um::wingdi::CreateSolidBrush(bg);
+                SetClassLongPtrW(h, GCLP_HBRBACKGROUND, brush as isize);
+            }
+        }
+        app.show_window();
     }
     nwg::dispatch_thread_events();
 }

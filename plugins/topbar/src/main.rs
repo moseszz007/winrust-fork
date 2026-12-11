@@ -1351,6 +1351,7 @@ unsafe fn item_icon(path: &str, px: i32) -> HICON {
 
 thread_local! {
     static EXE_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new()); // crisp icons of running apps, by exe
+    static ARKE_FOLDER_ICONS: Cell<(HICON, HICON)> = const { Cell::new((null_mut(), null_mut())) }; // Arke's Explorer icons (big, small)
 }
 
 /// Recreate cached app icons after the size changes so they remain crisp.
@@ -2025,6 +2026,9 @@ fn refresh_buttons() {
     let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
     for w in wins {
         let exe = unsafe { exe_of(w) };
+        if exe.to_lowercase().ends_with(r"\arke.exe") {
+            unsafe { arke_skin(w) };
+        }
         let exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
         // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin or window without one
         // takes any window of its exe
@@ -2134,6 +2138,36 @@ unsafe fn window_title(w: HWND) -> String {
     let mut buf = vec![0u16; len as usize + 1];
     let n = GetWindowTextW(w, buf.as_mut_ptr(), len + 1);
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Arke is the file manager in WinRust: its window carries the Arke name and logo. Windows shows the window title and
+/// icon in the title bar, taskbar and Alt+Tab, so rename it to "Файлы" and give it the File Explorer icon there. The
+/// app's own drawn logo is a compiled-in asset; everything Windows draws follows this.
+unsafe fn arke_skin(w: HWND) {
+    if !exe_of(w).to_lowercase().ends_with(r"\arke.exe") {
+        return;
+    }
+    let title = window_title(w);
+    if title.contains("Arke") {
+        let files = t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件");
+        let new = title.replace("Arke", files);
+        if new != title {
+            SetWindowTextW(w, wide(&new).as_ptr());
+        }
+    }
+    let (mut big, mut small) = ARKE_FOLDER_ICONS.with(|c| c.get());
+    if big.is_null() || small.is_null() {
+        let explorer = expand_env(r"%windir%\explorer.exe");
+        big = item_icon(&explorer, 32);
+        small = item_icon(&explorer, 16);
+        ARKE_FOLDER_ICONS.set((big, small));
+    }
+    if !big.is_null() {
+        SendMessageW(w, WM_SETICON, 1, big as isize);
+    }
+    if !small.is_null() {
+        SendMessageW(w, WM_SETICON, 0, small as isize);
+    }
 }
 
 /// A pinned web app (a Chrome/Edge/Vivaldi shortcut whose target is the browser's proxy exe with `--app-id=`): its window
@@ -3014,6 +3048,7 @@ unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HW
     if bar.is_null() {
         return;
     }
+    arke_skin(w);
     let known = || BTNS.with_borrow(|b| b.iter().any(|b| b.wins.contains(&w)));
     let top = || GetAncestor(w, GA_PARENT) == GetDesktopWindow();
     let relevant = match ev {

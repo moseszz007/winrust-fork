@@ -71,6 +71,9 @@ pub struct Ui {
     pub expanded: HashSet<String>,
     pub sorts: HashMap<Page, (usize, bool)>,
     pub search: String,
+    pub search_focus: bool,
+    pub search_sel: bool,
+    pub caret_on: bool,
     pub hit: Hit,
     pub mouse: (i32, i32),
     pub scroll: f64,
@@ -137,7 +140,6 @@ pub enum MI {
 
 pub struct App {
     pub win: nwg::Window,
-    pub search: nwg::TextInput,
     #[allow(dead_code, deprecated)] // owned only to stay alive: dropping it stops the 1 s refresh
     pub timer: nwg::Timer,
     pub tray: nwg::TrayNotification,
@@ -150,7 +152,6 @@ pub struct App {
     pub fonts: Fonts,
     pub scale: f64,
     pub edit_brush: Cell<isize>,
-    pub search_rect: Cell<R>,
     pub last_tick: Cell<Instant>,
 }
 
@@ -335,24 +336,6 @@ impl App {
             }
             EndPaint(hwnd, &ps);
         }
-        drop(ui);
-        self.place_search();
-    }
-
-    /// Ставит поле поиска в шапку (оно настоящее, а рамка вокруг нарисована).
-    pub fn place_search(&self) {
-        let ui = self.ui.borrow();
-        let Some(lay) = &ui.lay else { return };
-        let show = ui.page_has_search();
-        let s = self.scale;
-        let r = lay.search;
-        if self.search_rect.get() != r || self.search.visible() != show {
-            self.search_rect.set(r);
-            let lg = |v: i32| (v as f64 / s).round() as i32;
-            self.search.set_position(lg(r.l) + 10, lg(r.t) + 7);
-            self.search.set_size((lg(r.w()) - 44).max(40) as u32, 20);
-            self.search.set_visible(show);
-        }
     }
 
     pub fn invalidate(&self) {
@@ -488,6 +471,19 @@ impl App {
 
     pub fn on_lbutton_down(&self, hwnd: HWND, x: i32, y: i32) {
         unsafe { SetFocus(hwnd) };
+        let search_click = {
+            let ui = self.ui.borrow();
+            ui.page_has_search() && ui.lay.as_ref().is_some_and(|l| l.search.contains(x, y))
+        };
+        if search_click {
+            {
+                let mut ui = self.ui.borrow_mut();
+                ui.tip = None;
+            }
+            self.focus_search(hwnd);
+            return;
+        }
+        self.unfocus_search(hwnd);
         let hit = {
             let mut ui = self.ui.borrow_mut();
             ui.tip = None;
@@ -597,6 +593,76 @@ impl App {
         (p.x, p.y)
     }
 
+    pub fn focus_search(&self, hwnd: HWND) {
+        {
+            let mut ui = self.ui.borrow_mut();
+            ui.search_focus = true;
+            ui.search_sel = false;
+            ui.caret_on = true;
+        }
+        unsafe { SetTimer(hwnd, 78, 530, None) };
+        self.invalidate();
+    }
+
+    pub fn unfocus_search(&self, hwnd: HWND) {
+        let was = {
+            let mut ui = self.ui.borrow_mut();
+            let was = ui.search_focus;
+            ui.search_focus = false;
+            ui.search_sel = false;
+            was
+        };
+        if was {
+            unsafe { KillTimer(hwnd, 78) };
+            self.invalidate();
+        }
+    }
+
+    pub fn clear_search(&self, hwnd: HWND) {
+        {
+            let mut ui = self.ui.borrow_mut();
+            ui.search.clear();
+            ui.search_sel = false;
+            ui.search_focus = false;
+        }
+        unsafe { KillTimer(hwnd, 78) };
+        self.rebuild();
+        self.invalidate();
+    }
+
+    pub fn on_char(&self, c: u32) {
+        if c < 32 || c == 127 {
+            return;
+        }
+        let Some(ch) = char::from_u32(c) else { return };
+        {
+            let mut ui = self.ui.borrow_mut();
+            if !ui.search_focus || !ui.page_has_search() {
+                return;
+            }
+            if ui.search_sel {
+                ui.search.clear();
+                ui.search_sel = false;
+            }
+            ui.search.push(ch);
+            ui.caret_on = true;
+        }
+        if let Some(h) = self.win.handle.hwnd() { unsafe { SetTimer(h, 78, 530, None) }; }
+        self.rebuild();
+        self.invalidate();
+    }
+
+    pub fn on_caret_timer(&self) {
+        {
+            let mut ui = self.ui.borrow_mut();
+            if !ui.search_focus {
+                return;
+            }
+            ui.caret_on = !ui.caret_on;
+        }
+        self.invalidate();
+    }
+
     pub fn on_key(&self, hwnd: HWND, vk: u32) {
         let ctrl = unsafe { GetKeyState(VK_CONTROL) } < 0;
         let (page, n) = {
@@ -604,8 +670,71 @@ impl App {
             (ui.page, ui.rows.len())
         };
         if ctrl && vk == 'F' as u32 && self.ui.borrow().page_has_search() {
-            unsafe { SetFocus(self.search.handle.hwnd().unwrap_or(hwnd)) };
+            self.focus_search(hwnd);
             return;
+        }
+        if self.ui.borrow().search_focus {
+            match vk as i32 {
+                VK_ESCAPE => {
+                    self.clear_search(hwnd);
+                    return;
+                }
+                VK_BACK => {
+                    {
+                        let mut ui = self.ui.borrow_mut();
+                        if ui.search_sel {
+                            ui.search.clear();
+                            ui.search_sel = false;
+                        } else {
+                            ui.search.pop();
+                        }
+                        ui.caret_on = true;
+                    }
+                    if let Some(h) = self.win.handle.hwnd() { unsafe { SetTimer(h, 78, 530, None) }; }
+                    self.rebuild();
+                    self.invalidate();
+                    return;
+                }
+                VK_DELETE => {
+                    let mut ui = self.ui.borrow_mut();
+                    if ui.search_sel {
+                        ui.search.clear();
+                        ui.search_sel = false;
+                    }
+                    drop(ui);
+                    self.rebuild();
+                    self.invalidate();
+                    return;
+                }
+                VK_RETURN => {
+                    self.unfocus_search(hwnd);
+                    return;
+                }
+                VK_LEFT | VK_RIGHT | VK_HOME | VK_END => return, // the caret always sits at the end for now
+                _ => {}
+            }
+            if ctrl && vk == 'A' as u32 {
+                self.ui.borrow_mut().search_sel = true;
+                self.invalidate();
+                return;
+            }
+            if ctrl && vk == 'V' as u32 {
+                if let Some(t) = clipboard_text() {
+                    let t: String = t.chars().filter(|c| *c >= ' ').collect();
+                    let mut ui = self.ui.borrow_mut();
+                    if ui.search_sel {
+                        ui.search.clear();
+                        ui.search_sel = false;
+                    }
+                    ui.search.push_str(&t);
+                    ui.caret_on = true;
+                    drop(ui);
+                    if let Some(h) = self.win.handle.hwnd() { unsafe { SetTimer(h, 78, 530, None) }; }
+                    self.rebuild();
+                    self.invalidate();
+                }
+                return;
+            }
         }
         if !self.ui.borrow().has_table() || n == 0 {
             return;
@@ -671,10 +800,12 @@ impl App {
             ui.scroll = 0.0;
             ui.sel = None;
             ui.search.clear();
+            ui.search_focus = false;
+            ui.search_sel = false;
             ui.rows.clear();
             ui.tip = None;
         }
-        self.search.set_text("");
+        if let Some(h) = self.win.handle.hwnd() { unsafe { KillTimer(h, 78) }; }
         {
             let mut d = self.data.borrow_mut();
             match p {
@@ -768,16 +899,7 @@ impl App {
         self.invalidate();
     }
 
-    pub fn on_search_changed(&self) {
-        let t = self.search.text();
-        {
-            let mut ui = self.ui.borrow_mut();
-            ui.search = t;
-            ui.scroll = 0.0;
-        }
-        self.rebuild();
-        self.invalidate();
-    }
+
 
     // ================= кнопки, настройки =================
     fn on_button(&self, hwnd: HWND, b: Btn) {
@@ -1271,9 +1393,6 @@ impl App {
         }
         set_menu_theme(dark);
         self.invalidate();
-        if let Some(h) = self.search.handle.hwnd() {
-            unsafe { InvalidateRect(h, null(), 1) };
-        }
     }
 
     pub fn save_settings(&self) {
@@ -1419,6 +1538,30 @@ mod tests {
         got.sort();
         assert_eq!(got, vec![1, 2, 3, 4]);
         assert_eq!(descendants(&parents, &[9]), vec![9]);
+    }
+}
+
+fn clipboard_text() -> Option<String> {
+    use winapi::um::winuser::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, CF_UNICODETEXT};
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 || OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let h = GetClipboardData(CF_UNICODETEXT);
+        let mut out = None;
+        if !h.is_null() {
+            let p = winapi::um::winbase::GlobalLock(h) as *const u16;
+            if !p.is_null() {
+                let mut n = 0;
+                while *p.add(n) != 0 {
+                    n += 1;
+                }
+                out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
+                winapi::um::winbase::GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+        out
     }
 }
 

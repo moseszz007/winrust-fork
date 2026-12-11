@@ -181,40 +181,14 @@ fn main() {
         .title(t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器"))
         .build(&mut win)
         .unwrap();
-    // the search field is a native child control over the custom-painted band: without this the parent paints
-    // over its rectangle on every hover repaint and the edit flickers
     if let Some(h) = win.handle.hwnd() {
         unsafe {
-            use winapi::um::winuser::*;
+            use winapi::um::winuser::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CLIPCHILDREN};
             let style = GetWindowLongPtrW(h, GWL_STYLE);
             SetWindowLongPtrW(h, GWL_STYLE, style | WS_CLIPCHILDREN as isize);
-            // composite the whole window: a native child (the search edit) otherwise flickers a light line while the
-            // parent repaints the band around it
-            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_COMPOSITED as isize);
-            SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
         }
     }
-    let mut search = nwg::TextInput::default();
-    nwg::TextInput::builder()
-        .parent(&win)
-        .placeholder_text(Some(t!("Введите имя, издателя или PID для поиска", "Type a name, publisher or PID to search", ja: "名前、発行元、または PID を入力して検索", pt: "Digite um nome, editor ou PID para pesquisar", zh: "输入名称、发布者或 PID 进行搜索")))
-        .flags(nwg::TextInputFlags::TAB_STOP) // shown by place_search() once the first frame is ready: a visible edit at (0,0) was a white strip
-        .position((0, 0))
-        .size((300, 20))
-        .build(&mut search)
-        .unwrap();
-    // the pill is painted by the parent: a native border/client edge inside it is a light rectangle that flickers
-    if let Some(h) = search.handle.hwnd() {
-        unsafe {
-            use winapi::um::winuser::*;
-            let s = GetWindowLongPtrW(h, GWL_STYLE);
-            SetWindowLongPtrW(h, GWL_STYLE, s & !(WS_BORDER as isize));
-            let e = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            SetWindowLongPtrW(h, GWL_EXSTYLE, e & !(WS_EX_CLIENTEDGE as isize));
-            SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
-        }
-    }
+
     #[allow(deprecated)] // the plain WM_TIMER is all a 1-second refresh needs; AnimationTimer runs its own thread
     let mut timer = nwg::Timer::default();
     #[allow(deprecated)]
@@ -232,6 +206,9 @@ fn main() {
         expanded: HashSet::new(),
         sorts: HashMap::from([(Page::Processes, (cfg.sort.min(7), cfg.desc))]),
         search: String::new(),
+        search_focus: false,
+        search_sel: false,
+        caret_on: true,
         hit: Hit::None,
         mouse: (0, 0),
         scroll: 0.0,
@@ -244,7 +221,6 @@ fn main() {
     };
     let app = Rc::new(App {
         win,
-        search,
         timer,
         tray,
         tray_icon,
@@ -254,7 +230,6 @@ fn main() {
         fonts: Fonts::new(scale),
         scale,
         edit_brush: Cell::new(0),
-        search_rect: Cell::new(R::new(0, 0, 0, 0)),
         last_tick: Cell::new(Instant::now()),
     });
     app.apply_theme();
@@ -336,13 +311,22 @@ fn main() {
                 a.on_tip_timer(hwnd);
                 Some(0)
             }
-            WM_CTLCOLOREDIT => unsafe {
-                // поле поиска: цвета как у плашки в шапке
-                let th = a.ui.borrow().th;
-                winapi::um::wingdi::SetTextColor(w as _, th.text.c());
-                winapi::um::wingdi::SetBkColor(w as _, th.panel.c());
-                Some(a.edit_brush.get())
-            },
+            WM_TIMER if w == 78 => {
+                a.on_caret_timer();
+                Some(0)
+            }
+            WM_CHAR => {
+                let on = {
+                    let ui = a.ui.borrow();
+                    ui.search_focus && ui.page_has_search()
+                };
+                if on {
+                    a.on_char(w as u32);
+                    Some(0)
+                } else {
+                    None
+                }
+            }
             WM_HOTKEY if w == 1 => {
                 a.show_window();
                 Some(0)
@@ -378,7 +362,6 @@ fn main() {
                 }
             }
             E::OnTimerTick => a.on_timer(),
-            E::OnTextInput if handle == a.search.handle => a.on_search_changed(),
             E::OnMousePress(nwg::MousePressEvent::MousePressLeftUp) if handle == a.tray.handle => a.show_window(),
             E::OnContextMenu if handle == a.tray.handle => {
                 let (x, y) = nwg::GlobalCursor::position();

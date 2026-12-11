@@ -2,6 +2,7 @@
 use crate::{app::*, data::*, model::*, ui::*};
 use std::collections::{HashMap, VecDeque};
 use winapi::shared::windef::POINT;
+use winapi::um::winuser::{DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER};
 
 pub const ROW_H: f64 = 28.0;
 pub const NAV_W: f64 = 48.0;
@@ -88,8 +89,20 @@ impl App {
         g.fill(lay.band, th.bg);
         g.text(lay.title, page_title(ui.page), Font::Title, th.text);
         if ui.page_has_search() {
-            g.round(lay.search, g.px(5.0), Some(th.panel), Some(th.border));
+            let border = if ui.search_focus { th.accent.lerp(th.panel, 0.45) } else { th.border };
+            g.round(lay.search, g.px(5.0), Some(th.panel), Some(border));
             g.hline(lay.search.l + g.px(5.0), lay.search.r - g.px(5.0), lay.search.b - 1, th.accent.lerp(th.panel, 0.4));
+            let tr = R::new(lay.search.l + g.px(10.0), lay.search.t, lay.search.r - g.px(36.0), lay.search.b);
+            if ui.search.is_empty() {
+                g.text(tr, t!("Поиск", "Search", ja: "検索", pt: "Pesquisar", zh: "搜索"), Font::Ui, th.dim);
+            } else {
+                g.text_in(tr, &ui.search, Font::Ui, th.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+            if ui.search_focus && ui.caret_on {
+                let tw = g.text_w(&ui.search, Font::Ui);
+                let x = (tr.l + tw).min(tr.r - g.px(2.0)).max(tr.l);
+                g.vline(x, lay.search.t + g.px(6.0), lay.search.b - g.px(6.0), th.text);
+            }
             g.glyph(R::new(lay.search.r - g.px(32.0), lay.search.t, lay.search.r - g.px(4.0), lay.search.b), '\u{E721}', th.dim, true);
         }
         for (r, btn, label, glyph) in &lay.buttons {

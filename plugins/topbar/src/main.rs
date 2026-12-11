@@ -1395,6 +1395,14 @@ unsafe fn win_icon(w: HWND, id: &str) -> HICON {
             return wi;
         }
     }
+    // control.exe applets also carry a specific window icon; the exe icon is only the generic Control Panel.
+    if exe.to_lowercase().ends_with(r"\control.exe") {
+        let wi = icon_of(w);
+        if !wi.is_null() {
+            pwa_log(w, id, "icon: control window");
+            return wi;
+        }
+    }
     let own = |w| {
         let i = icon_of(w);
         if i.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { i } // never a blank button (#91)
@@ -1836,8 +1844,22 @@ unsafe fn pwa_icon_by_title(title: &str, exe: &str, px: i32) -> HICON {
 /// window's when the shortcut had none.
 unsafe fn button_icon(b: &Btn) -> HICON {
     if let Some(p) = b.pin {
-        let (ic, pwa) = PINS.with_borrow(|pins| pins.get(p).map(|x| (x.icon, x.args.contains("--app-id="))).unwrap_or((null_mut(), false)));
-        if pwa && ic.is_null() {
+        let (ic, pwa, generic) = PINS.with_borrow(|pins| {
+            pins.get(p)
+                .map(|x| {
+                    let args = x.args.to_lowercase();
+                    (
+                        x.icon,
+                        args.contains("--app-id="),
+                        !args.starts_with(r"shell:appsfolder\")
+                            && (is_host(&x.target) || x.target.ends_with(r"\explorer.exe") || x.target.ends_with(r"\control.exe")),
+                    )
+                })
+                .unwrap_or((null_mut(), false, false))
+        });
+        // A host pin (Explorer, MMC, rundll32, dllhost, control, java/python) is generic: a single grouped window is a
+        // concrete snap-in/applet, so its own icon is the right one. Store/PWA/normal pins keep their shortcut icon.
+        if (pwa && ic.is_null()) || (generic && b.wins.len() == 1) {
             if let Some(&w) = b.wins.first() {
                 let wi = win_meta(w).1;
                 if !wi.is_null() {
@@ -5118,6 +5140,12 @@ mod pin_match_tests {
         assert!(!super::pin_takes_window("", r"shell:AppsFolder\Microsoft.Todos_8wekyb3d8bbwe!App", "microsoft.windows.controlpanel"));
         // the same Store pin still takes its own app window
         assert!(super::pin_takes_window("", r"shell:AppsFolder\Microsoft.Todos_8wekyb3d8bbwe!App", "microsoft.todos_8wekyb3d8bbwe!app"));
+        // the same Store pin must not take any generic system window
+        for generic in ["microsoft.windows.controlpanel", "microsoft.windows.explorer", "mmc", "rundll32", "dllhost", "sysdm.cpl"] {
+            assert!(!super::pin_takes_window("", r"shell:AppsFolder\Microsoft.Todos_8wekyb3d8bbwe!App", generic));
+        }
+        // a non-Store generic pin (a real Control Panel shortcut) may take the Control Panel window
+        assert!(super::pin_takes_window("", r"shell:::{26EE0668-0000-0000-0000-000000000000}", "microsoft.windows.controlpanel"));
     }
 }
 

@@ -1386,10 +1386,27 @@ unsafe fn win_icon(w: HWND, id: &str) -> HICON {
             return ic;
         }
     }
+    // Explorer hosts different shell folders in the same exe (Control Panel, File Explorer, Recycle Bin): their window
+    // icon is the folder/app icon, while the exe icon is only the generic folder. Prefer the window's own icon.
+    if exe.to_lowercase().ends_with(r"\explorer.exe") {
+        let wi = icon_of(w);
+        if !wi.is_null() {
+            pwa_log(w, id, "icon: explorer window");
+            return wi;
+        }
+    }
     let own = |w| {
         let i = icon_of(w);
         if i.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { i } // never a blank button (#91)
     };
+    // A generic app id (not a Store/PWA/profile id) does not name a shell app: the window itself has the right icon.
+    if !id.is_empty() && !is_app_id(id) {
+        let wi = icon_of(w);
+        if !wi.is_null() {
+            pwa_log(w, id, "icon: window (generic AUMID)");
+            return wi;
+        }
+    }
     // The window's AppUserModelID names the app the shell knows: its icon covers Store apps whose frame has none of its
     // own and web apps installed from a browser (a PWA shows its own icon, not the browser's).
     if !id.is_empty() {
@@ -2022,13 +2039,60 @@ fn pin_names_app(args: &str, aumid: &str, id: &str) -> bool {
 /// A plain window (no AUMID) must not attach to a Store-app pin (explorer.exe + shell:AppsFolder\...), but it may attach
 /// to any other pin of that exe, including browser-profile pins whose window has no AUMID.
 fn pin_takes_window(pin_aumid: &str, pin_args: &str, id: &str) -> bool {
+    // A Store-app pin (explorer.exe + shell:AppsFolder\<id>) names one app: only that app's window may take it.
+    // A plain Explorer window (Control Panel, File Explorer) carries a generic AUMID like
+    // "microsoft.windows.controlpanel" and must not be taken by a Store-app pin.
+    if pin_args.to_lowercase().starts_with(r"shell:appsfolder\") {
+        return !id.is_empty() && pin_names_app(pin_args, pin_aumid, id);
+    }
     if !id.is_empty() && pin_aumid.eq_ignore_ascii_case(id) {
         return true;
     }
     if id.is_empty() {
-        return !pin_args.to_lowercase().starts_with(r"shell:appsfolder\");
+        return true;
     }
     pin_aumid.is_empty() && !is_app_id(id)
+}
+
+thread_local! {
+    static LAST_TASKBAR_LOG: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Diagnostic (enabled by %ProgramData%\WinRust\topbar-icons.txt): dump the pin/window/icon mapping once a second.
+unsafe fn taskbar_icons_log(btns: &[Btn]) {
+    let dir = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join("WinRust");
+    if !dir.join("topbar-icons.txt").is_file() {
+        return;
+    }
+    let now = now_ms();
+    if now.saturating_sub(LAST_TASKBAR_LOG.get()) < 1000 {
+        return;
+    }
+    LAST_TASKBAR_LOG.set(now);
+    use std::io::Write;
+    let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("topbar-icons.log")) else { return };
+    let _ = writeln!(f, "=== {} ===", now / 1000);
+    PINS.with_borrow(|pins| {
+        for (i, p) in pins.iter().enumerate() {
+            let lnk = wstr_of(&p.lnk);
+            let name = std::path::Path::new(&lnk).file_name().unwrap_or_default().to_string_lossy();
+            let _ = writeln!(f, "pin[{i}] name={name} target={} args={} aumid={} icon={:x}", p.target, p.args, p.aumid, p.icon as usize);
+        }
+    });
+    for (i, b) in btns.iter().enumerate() {
+        let shown = if b.pin.is_some() { button_icon(b) } else { b.icon };
+        let source = if b.pin.is_some() { "pin" } else { "window" };
+        let _ = writeln!(f, "btn[{i}] pin={:?} exe={} aumid={} icon={:x} shown={:x} source={source}", b.pin, b.exe, b.aumid, b.icon as usize, shown as usize);
+        for &w in &b.wins {
+            let mut cls = [0u16; 64];
+            let n = GetClassNameW(w, cls.as_mut_ptr(), 64) as usize;
+            let class = String::from_utf16_lossy(&cls[..n]);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(w, &mut pid);
+            let (wid, wicon) = win_meta(w);
+            let _ = writeln!(f, "  win hwnd={:x} class={} title={} pid={} exe={} aumid={} icon={:x}", w as usize, class, window_title(w), pid, exe_of(w), wid, wicon as usize);
+        }
+    }
 }
 
 fn refresh_buttons() {
@@ -2110,6 +2174,7 @@ fn refresh_buttons() {
             b.aumid = unsafe { win_meta(w) }.0;
         }
     }
+    unsafe { taskbar_icons_log(&btns); }
     PRIMARY_N.set(primary);
     BTNS.set(btns);
 }
@@ -5049,6 +5114,10 @@ mod pin_match_tests {
         assert!(super::pin_takes_window("microsoft.todos_8wekyb3d8bbwe!app", "", "microsoft.todos_8wekyb3d8bbwe!app"));
         // a Store pin must not take a window with a different app id
         assert!(!super::pin_takes_window("microsoft.todos_8wekyb3d8bbwe!app", r"shell:AppsFolder\x", r"shell:appsfolder\other"));
+        // a Store pin must not take a plain Explorer window with a generic AUMID
+        assert!(!super::pin_takes_window("", r"shell:AppsFolder\Microsoft.Todos_8wekyb3d8bbwe!App", "microsoft.windows.controlpanel"));
+        // the same Store pin still takes its own app window
+        assert!(super::pin_takes_window("", r"shell:AppsFolder\Microsoft.Todos_8wekyb3d8bbwe!App", "microsoft.todos_8wekyb3d8bbwe!app"));
     }
 }
 

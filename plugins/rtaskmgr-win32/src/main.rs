@@ -185,7 +185,7 @@ fn main() {
     nwg::TextInput::builder()
         .parent(&win)
         .placeholder_text(Some(t!("Введите имя, издателя или PID для поиска", "Type a name, publisher or PID to search", ja: "名前、発行元、または PID を入力して検索", pt: "Digite um nome, editor ou PID para pesquisar", zh: "输入名称、发布者或 PID 进行搜索")))
-        .flags(nwg::TextInputFlags::VISIBLE | nwg::TextInputFlags::TAB_STOP)
+        .flags(nwg::TextInputFlags::TAB_STOP) // shown by place_search() once the first frame is ready: a visible edit at (0,0) was a white strip
         .position((0, 0))
         .size((300, 20))
         .build(&mut search)
@@ -253,7 +253,20 @@ fn main() {
                 a.paint(hwnd);
                 Some(0)
             }
-            WM_ERASEBKGND => Some(1),
+            WM_ERASEBKGND => {
+                // the window may be revealed before the first WM_PAINT: erase with the theme colour, never white
+                let hdc = w as *mut _;
+                unsafe {
+                    let mut rc: winapi::shared::windef::RECT = std::mem::zeroed();
+                    winapi::um::winuser::GetClientRect(hwnd, &mut rc);
+                    // try_borrow: WM_ERASEBKGND can arrive nested inside BeginPaint while paint() holds a mutable borrow
+                    let bg = a.ui.try_borrow().map(|u| u.th.bg.c()).unwrap_or(0x00181616);
+                    let b = winapi::um::wingdi::CreateSolidBrush(bg);
+                    winapi::um::winuser::FillRect(hdc, &rc, b as _);
+                    winapi::um::wingdi::DeleteObject(b as _);
+                }
+                Some(1)
+            }
             WM_GETMINMAXINFO => unsafe {
                 let mmi = &mut *(l as *mut MINMAXINFO);
                 mmi.ptMinTrackSize = winapi::shared::windef::POINT { x: (860.0 * a.scale) as i32, y: (560.0 * a.scale) as i32 };

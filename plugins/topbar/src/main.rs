@@ -3244,9 +3244,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     }
 
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
-    let ccap = mix(pal().bg, pal().text, 0.06);
-    fill(dc, cb, ccap, sc(8));
-    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, ccap, pal().hover, sc(8));
+    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
     let mid = (cb.top + cb.bottom) / 2;
     SelectObject(dc, f_txt);
@@ -3285,15 +3283,8 @@ unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     bmp = CreateCompatibleBitmap(wdc, cr.right, h);
     SelectObject(dc, bmp); // the DC's first bitmap is the stock 1x1 one: nothing to give back
     BG.set((dc, bmp, key));
-    // frosted-glass look: a hairline on top, a faint light catch under it, then the panel colour fading in
-    let lit = mix(pal().bg, pal().text, 0.045);
-    if vert() {
-        fill(dc, cr, pal().bg, 0);
-    } else {
-        for y in 0..h {
-            fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, mix(lit, pal().bg, (y as f32 / sc(18) as f32).min(1.0)), 0);
-        }
-    }
+    // flat panel colour: the edge hairline carries the separation, no gradient or emboss
+    fill(dc, cr, pal().bg, 0);
     winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
     if vert() {
         // the hairline faces the windows
@@ -3304,9 +3295,7 @@ unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     if !vert() {
         fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, pal().line, 0);
     }
-    if !at_top() && !vert() {
-        fill(dc, RECT { left: 0, top: 1, right: cr.right, bottom: 2 }, mix(pal().bg, pal().text, 0.08), 0);
-    }
+
     dc
 }
 
@@ -3555,9 +3544,10 @@ unsafe fn paint(hwnd: HWND) {
     let x0 = chips + wl;
     let grp = RECT { left: x0 + sc(2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
-    let cap = mix(pal().bg, pal().text, 0.06);
-    fill(dc, grp, mix(mix(cap, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
-    glow(dc, LANG, hot == LANG, cell(x0, sc(SYS_LANG)), cap, pal().hover, sc(8));
+    if tg > 0.01 || pg > 0.0 {
+        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
+    }
+    glow(dc, LANG, hot == LANG, cell(x0, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
     let x = x0 + sc(SYS_LANG);
     text(dc, &lang_name(), cell(x0, sc(SYS_LANG)), pal().text, DT_CENTER);
     net_icon(dc, x + sc(SYS_WIFI) / 2, mid, icon_sc(17), f_glyph);
@@ -3583,9 +3573,7 @@ unsafe fn paint(hwnd: HWND) {
 
     // time over the date: the time in the bar's text face, the date dimmed and small; the cell fits the wider line
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
-    let ccap = mix(pal().bg, pal().text, 0.06);
-    fill(dc, cb, ccap, sc(8));
-    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, ccap, pal().hover, sc(8));
+    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
     SelectObject(dc, f_txt);
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);

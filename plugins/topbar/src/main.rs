@@ -2019,9 +2019,14 @@ fn pin_names_app(args: &str, aumid: &str, id: &str) -> bool {
 }
 
 /// Whether a pin of the same exe may take a window with this AppUserModelID.
-fn pin_takes_window(pin_aumid: &str, id: &str) -> bool {
+/// A plain window (no AUMID) must not attach to a Store-app pin (explorer.exe + shell:AppsFolder\...), but it may attach
+/// to any other pin of that exe, including browser-profile pins whose window has no AUMID.
+fn pin_takes_window(pin_aumid: &str, pin_args: &str, id: &str) -> bool {
     if !id.is_empty() && pin_aumid.eq_ignore_ascii_case(id) {
         return true;
+    }
+    if id.is_empty() {
+        return !pin_args.to_lowercase().starts_with(r"shell:appsfolder\");
     }
     pin_aumid.is_empty() && !is_app_id(id)
 }
@@ -2059,7 +2064,7 @@ fn refresh_buttons() {
             // A plain window of the launcher exe (classic Control Panel runs as explorer.exe with no AppUserModelID)
             // must not attach to a Store-app pin of the same exe (explorer.exe + shell:AppsFolder\Microsoft.Todos...):
             // only a pin without an AppUserModelID may take it.
-            mine.iter().copied().find(|&i| pin_takes_window(&p[i].aumid, &id))
+            mine.iter().copied().find(|&i| pin_takes_window(&p[i].aumid, &p[i].args, &id))
         });
         match pin {
             Some(i) => btns[1 + i].wins.push(w),
@@ -5033,11 +5038,17 @@ mod pin_match_tests {
 
     #[test]
     fn app_pin_does_not_take_a_plain_window() {
-        assert!(!super::pin_takes_window("microsoft.todos_8wekyb3d8bbwe!app", ""));
-        assert!(!super::pin_takes_window("microsoft.todos_8wekyb3d8bbwe!app", "shell:appsfolder\\other"));
-        assert!(super::pin_takes_window("", ""));
-        assert!(super::pin_takes_window("", "not-an-app-id"));
-        assert!(super::pin_takes_window("microsoft.todos_8wekyb3d8bbwe!app", "microsoft.todos_8wekyb3d8bbwe!app"));
+        // a Store-app pin (explorer.exe + shell:AppsFolder\...) must not take a plain explorer.exe window
+        assert!(!super::pin_takes_window("microsoft.todos_8wekyb3d8bbwe!app", r"shell:AppsFolder\Microsoft.Todos_8wekyb3d8bbwe!App", ""));
+        // another pin of the same exe with an AUMID (a browser profile) still takes its window without an AUMID
+        assert!(super::pin_takes_window("profile:default", "", ""));
+        // a generic pin takes a plain window
+        assert!(super::pin_takes_window("", "", ""));
+        assert!(super::pin_takes_window("", "", "not-an-app-id"));
+        // exact AUMID matches
+        assert!(super::pin_takes_window("microsoft.todos_8wekyb3d8bbwe!app", "", "microsoft.todos_8wekyb3d8bbwe!app"));
+        // a Store pin must not take a window with a different app id
+        assert!(!super::pin_takes_window("microsoft.todos_8wekyb3d8bbwe!app", r"shell:AppsFolder\x", r"shell:appsfolder\other"));
     }
 }
 

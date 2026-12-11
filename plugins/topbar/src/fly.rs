@@ -279,6 +279,7 @@ thread_local! {
     static MIX_SCROLL: Cell<usize> = const { Cell::new(0) };
     static MIX_PIN: Cell<bool> = const { Cell::new(false) };
     static MIX_MASTER: Cell<(i32, bool)> = const { Cell::new((-1, false)) };
+    static MIX_MASTER_F: Cell<f32> = const { Cell::new(-1.0) };
     static MIX_DRAG: Cell<Option<(u32, RECT)>> = const { Cell::new(None) };
     static MIX_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new());
     static KNAV: Cell<bool> = const { Cell::new(false) }; // the selection was moved by the keyboard: draw the focus ring
@@ -1832,6 +1833,8 @@ pub fn toggle(k: Kind) {
                 MIX_SCROLL.set(0);
                 MIX_PIN.set(mix_pin_load());
                 MIX_MASTER.set(crate::status::master().unwrap_or((-1, false)));
+                let (pct, _) = MIX_MASTER.get();
+                MIX_MASTER_F.set(if pct >= 0 { pct as f32 / 100.0 } else { -1.0 });
             }
             Kind::Batteries => crate::wireless::forget(),
             Kind::Weather => CITY_EDIT.set(false),
@@ -1898,7 +1901,7 @@ pub fn toggle(k: Kind) {
 unsafe fn slide(a: Act, x: i32, rect: RECT) {
     let f = ((x - rect.left - sc(8)) as f32 / (rect.right - rect.left - sc(16)) as f32).clamp(0.0, 1.0);
     if a == Act::VolSlide {
-        set_volume((f * 100.0).round() as i32);
+        crate::status::drag_volume(f);
     } else {
         BRIGHT.store(((f * 100.0) as i32).max(1), Relaxed);
     }
@@ -1910,10 +1913,12 @@ fn mix_frac(rect: RECT, x: i32) -> f32 {
 
 unsafe fn mix_master_slide(x: i32, rect: RECT) {
     let f = mix_frac(rect, x);
-    let pct = (f * 100.0).round() as i32;
-    set_volume(pct);
-    let (_, m) = MIX_MASTER.get();
-    MIX_MASTER.set((pct, m));
+    crate::status::drag_volume(f);
+    if let Some(s) = MIX_SESS.lock().unwrap().iter_mut().find(|s| s.pid == 0) {
+        s.volume = f;
+    }
+    MIX_MASTER_F.set(f);
+    MIX_MASTER.set(((f * 100.0).round() as i32, MIX_MASTER.get().1));
     InvalidateRect(FH.get(), null(), 0);
 }
 
@@ -2071,6 +2076,9 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
 unsafe fn run_act(a: Act, rect: RECT, x: i32) {
     match a {
         Act::VolSlide | Act::BrightSlide => {
+            if a == Act::VolSlide {
+                crate::status::begin_volume_drag();
+            }
             DRAG.set(if a == Act::VolSlide { 1 } else { 2 });
             SetCapture(FH.get());
             slide(a, x, rect);
@@ -2084,6 +2092,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             InvalidateRect(FH.get(), null(), 0);
         }
         Act::MixerMasterSlide => {
+            crate::status::begin_volume_drag();
             DRAG.set(3);
             SetCapture(FH.get());
             mix_master_slide(x, rect);
@@ -2557,7 +2566,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let label = if dev.is_empty() { t!("Динамики", "Speakers", ja: "スピーカー", pt: "Alto-falantes", zh: "扬声器").to_string() } else { dev };
             text(dc, &label, r(64, 56, w - 90, 80), pal().text, DT_LEFT | DT_END_ELLIPSIS);
             if let Some((rc, _)) = rs.iter().find(|(_, a)| *a == Act::MixerMasterSlide) {
-                track(dc, *rc, if mm { 0.0 } else { mv.max(0) as f32 / 100.0 });
+                let f = MIX_MASTER_F.get();
+                let frac = if f >= 0.0 { f } else { mv.max(0) as f32 / 100.0 };
+                track(dc, *rc, if mm { 0.0 } else { frac });
             }
             let list = MIX_SESS.lock().unwrap();
             if list.is_empty() {
@@ -3567,6 +3578,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let d = DRAG.replace(0);
             if d != 0 {
                 ReleaseCapture();
+                if d == 1 || d == 3 {
+                    crate::status::end_volume_drag();
+                }
                 MIX_DRAG.set(None);
                 if d == 2 {
                     set_brightness(BRIGHT.load(Relaxed));

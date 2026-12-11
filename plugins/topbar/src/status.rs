@@ -43,6 +43,35 @@ pub(crate) unsafe fn set_volume(v: i32) {
     }
 }
 
+thread_local! {
+    static DRAG_E: std::cell::RefCell<Option<IAudioEndpointVolume>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Starts a slider drag: the endpoint is looked up once, not on every mouse move.
+pub(crate) unsafe fn begin_volume_drag() {
+    DRAG_E.with_borrow_mut(|e| *e = endpoint());
+}
+
+/// Writes the slider's scalar directly (0..1): no percent rounding, so the knob and the sound move smoothly.
+pub(crate) unsafe fn drag_volume(f: f32) {
+    let f = f.clamp(0.0, 1.0);
+    let mut e = DRAG_E.with_borrow(|e| e.clone());
+    if e.is_none() {
+        e = endpoint();
+        if let Some(e2) = &e {
+            DRAG_E.with_borrow_mut(|s| *s = Some(e2.clone()));
+        }
+    }
+    let Some(e) = e else { return };
+    let _ = e.SetMasterVolumeLevelScalar(f, null());
+    let _ = e.SetMute(f <= 0.0, null());
+    VOL.set(((f * 100.0).round() as i32, f <= 0.0));
+}
+
+pub(crate) unsafe fn end_volume_drag() {
+    DRAG_E.with_borrow_mut(|e| *e = None);
+}
+
 /// The master volume and mute state of the default output.
 pub(crate) unsafe fn master() -> Option<(i32, bool)> {
     let e = endpoint()?;

@@ -2441,7 +2441,7 @@ unsafe fn paint_weather(dc: HDC, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f
     SelectObject(dc, f_small);
     text(dc, t!("Сейчас", "Now", ja: "現在", pt: "Agora", zh: "现在"), r(20, 38, w - 20, 56), pal().dim, DT_LEFT);
     if let Some((t_, c)) = val {
-        weather::symbol(dc, sc(52), sc(94), c, sc(42));
+        weather::symbol(dc, sc(52), sc(94), c, sc(42), weather::night());
         SelectObject(dc, f_big);
         text(dc, &format!("{t_}°"), r(88, 58, w - 20, 116), pal().text, DT_LEFT);
         SelectObject(dc, f_small);
@@ -2456,7 +2456,7 @@ unsafe fn paint_weather(dc: HDC, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f
         SelectObject(dc, f_txt);
         let label = if i == 0 { t!("Сегодня", "Today", ja: "今日", pt: "Hoje", zh: "今天") } else { weekday(&d.date) };
         text(dc, label, r(20, y, 130, y + 38), pal().text, DT_LEFT);
-        weather::symbol(dc, sc(150), y + sc(19), d.code, sc(18));
+        weather::symbol(dc, sc(150), y + sc(19), d.code, sc(18), false);
         SelectObject(dc, f_txt);
         text(dc, &format!("{}° … {}°", d.max, d.min), r(w - 160, y, w - 20, y + 38), pal().text, DT_RIGHT);
     }

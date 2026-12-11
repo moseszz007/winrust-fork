@@ -4,13 +4,15 @@
 //! coordinates, because Open-Meteo has no IP lookup. Nothing else leaves the machine.
 use super::*;
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipCreateFromHDC, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePen,
-    GdipDrawLineI, GdipFillEllipseI, GdipFillPolygonI, GdipSetPenEndCap, GdipSetPenStartCap, GdipSetSmoothingMode,
-    GpBrush, GpGraphics, GpPen, GpSolidFill, Point, SmoothingModeAntiAlias,
+    GdipAddPathEllipseI, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
+    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawLineI, GdipFillEllipseI, GdipFillPath, GdipFillPolygonI,
+    GdipSetPenEndCap, GdipSetPenStartCap, GdipSetSmoothingMode, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, Point,
+    SmoothingModeAntiAlias,
 };
 
 static TEMP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN); // °C; MIN = not fetched yet
 static CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1); // WMO weather code
+static DAYK: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1); // 1 = day, 0 = night
 static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PLACE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new()); // display name of the place
 static DAYS: std::sync::Mutex<Vec<Day>> = std::sync::Mutex::new(Vec::new());
@@ -35,6 +37,10 @@ pub(crate) fn place_name() -> String {
 
 pub(crate) fn note() -> String {
     NOTE.lock().unwrap().clone()
+}
+
+pub(crate) fn night() -> bool {
+    DAYK.load(Relaxed) == 0
 }
 
 /// (temperature, WMO code) once a forecast arrived.
@@ -165,7 +171,7 @@ fn encode(s: &str) -> String {
 fn fetch() {
     let Some((lat, lon)) = place() else { return };
     let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=5&timezone=auto"
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=5&timezone=auto"
     );
     let Some(s) = curl(&url) else { return };
     let cur = s.find("\"current\":{").map_or(s.as_str(), |i| &s[i..]);
@@ -174,6 +180,9 @@ fn fetch() {
     }
     if let Some(c) = num(cur, "weather_code") {
         CODE.store(c as i32, Relaxed);
+    }
+    if let Some(d) = num(cur, "is_day") {
+        DAYK.store(d as i32, Relaxed);
     }
     let d = s.find("\"daily\":{").map_or("", |i| &s[i..]);
     if let (Some(times), Some(max), Some(min), Some(codes)) = (arr(d, "time"), arr(d, "temperature_2m_max"), arr(d, "temperature_2m_min"), arr(d, "weather_code")) {
@@ -304,7 +313,7 @@ pub(crate) unsafe fn paint(dc: HDC, x: i32, top: i32, bot: i32) {
     let mid = (pt + pb) / 2;
     let (t, code) = value().unwrap_or((0, -1));
     if value().is_some() {
-        symbol(dc, r.left + sc(9), mid, code, sc(16));
+        symbol(dc, r.left + sc(9), mid, code, sc(16), night());
     } else {
         cloud(dc, r.left + sc(5), mid - sc(4), sc(11), sc(8), mix(pal().text, pal().bg, 0.55));
     }
@@ -378,6 +387,28 @@ fn sun_gp(g: *mut GpGraphics, cx: i32, cy: i32, r: i32, col: u32) {
     }
 }
 
+fn moon_gp(g: *mut GpGraphics, cx: i32, cy: i32, r: i32, col: u32, stars: bool) {
+    unsafe {
+        let mut path: *mut GpPath = null_mut();
+        if GdipCreatePath(0, &mut path) == 0 && !path.is_null() {
+            GdipAddPathEllipseI(path, cx - r, cy - r, r * 2, r * 2);
+            // the cut circle: an alternate fill leaves a crescent on the lower-left
+            GdipAddPathEllipseI(path, cx + r / 2 - r * 95 / 100, cy - r / 2 - r * 95 / 100, r * 190 / 100, r * 190 / 100);
+            let mut br: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(argb(col, 255), &mut br) == 0 && !br.is_null() {
+                GdipFillPath(g, br as *mut GpBrush, path);
+                GdipDeleteBrush(br as *mut GpBrush);
+            }
+            GdipDeletePath(path);
+        }
+        if stars {
+            let d = (r / 5).max(1);
+            ellipse(g, cx + r * 8 / 10, cy - r * 6 / 10, d, d, col);
+            ellipse(g, cx + r * 3 / 10, cy - r * 11 / 10, d / 2 + 1, d / 2 + 1, col);
+        }
+    }
+}
+
 fn cloud_gp(g: *mut GpGraphics, l: i32, t: i32, w: i32, h: i32, col: u32) {
     unsafe {
         ellipse(g, l + w / 2, t + h * 68 / 100, w / 2, h * 26 / 100, col);
@@ -387,15 +418,25 @@ fn cloud_gp(g: *mut GpGraphics, l: i32, t: i32, w: i32, h: i32, col: u32) {
     }
 }
 
-pub(crate) unsafe fn symbol(dc: HDC, cx: i32, cy: i32, code: i32, size: i32) {
+pub(crate) unsafe fn symbol(dc: HDC, cx: i32, cy: i32, code: i32, size: i32, night: bool) {
     let u = size.max(16);
-    let cloud = cloud_color();
+    let cloud = if night { rgb(182, 193, 212) } else { cloud_color() };
     with_gp(dc, |g| {
         let (l, t) = (cx - u / 2, cy - u / 2);
         match code {
-            0 | 1 => sun_gp(g, cx, cy, u * 5 / 16, rgb(255, 190, 60)),
+            0 | 1 => {
+                if night {
+                    moon_gp(g, cx, cy, u * 5 / 16, rgb(240, 235, 205), u >= 22);
+                } else {
+                    sun_gp(g, cx, cy, u * 5 / 16, rgb(255, 190, 60));
+                }
+            }
             2 => {
-                sun_gp(g, cx - u * 3 / 16, cy - u * 3 / 16, u * 4 / 16, rgb(255, 190, 60));
+                if night {
+                    moon_gp(g, cx - u * 3 / 16, cy - u * 3 / 16, u * 4 / 16, rgb(240, 235, 205), false);
+                } else {
+                    sun_gp(g, cx - u * 3 / 16, cy - u * 3 / 16, u * 4 / 16, rgb(255, 190, 60));
+                }
                 cloud_gp(g, l + u / 16, t + u * 3 / 16, u * 14 / 16, u * 8 / 16, cloud);
             }
             45 | 48 => {

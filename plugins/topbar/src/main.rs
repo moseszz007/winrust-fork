@@ -391,10 +391,10 @@ unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
 /// same air on both sides, so a narrow clock ("9:05") and a wide date sit the same in it.
 fn clock_w() -> i32 {
     unsafe {
-        let [_, f_small, _, _] = bar_fonts();
+        let [f_txt, f_small, _, _] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
         let (tm, dt) = clock_texts();
-        let w = clock_cell_w(text_size(dc, f_small, &tm).0, text_size(dc, f_small, &dt).0);
+        let w = clock_cell_w(text_size(dc, f_txt, &tm).0, text_size(dc, f_small, &dt).0);
         DeleteDC(dc);
         w
     }
@@ -2533,7 +2533,8 @@ fn layout(w: i32) -> Layout {
     let btns_len = primary_n() as i32;
     let lead = lead_keys().len() as i32;
     let total_n = btns_len + lead; // + the search and Task View slots
-    let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + [-6, 0, 8][i18n::style::bar_size() as usize % 3]));
+    let max_bw = if vert() { sc(44) } else { sc(40) };
+    let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), max_bw);
     let group_n = total_n - i32::from(sl);
     // ...but never so far right that the windows' buttons run into the tray: then the whole row shifts left
     let right_limit = w - margin - (group_n * (bw + gap) - gap);
@@ -3236,10 +3237,12 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     }
 
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
-    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
+    let ccap = mix(pal().bg, pal().text, 0.06);
+    fill(dc, cb, ccap, sc(8));
+    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, ccap, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
     let mid = (cb.top + cb.bottom) / 2;
-    SelectObject(dc, f_small);
+    SelectObject(dc, f_txt);
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
@@ -3543,12 +3546,11 @@ unsafe fn paint(hwnd: HWND) {
         }
     }
     let x0 = chips + wl;
-    glow(dc, LANG, hot == LANG, cell(x0, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
-    let grp = RECT { left: x0 + sc(SYS_LANG + 2), top, right: tb.right, bottom: bot };
+    let grp = RECT { left: x0 + sc(2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
-    if tg > 0.01 || pg > 0.0 {
-        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
-    }
+    let cap = mix(pal().bg, pal().text, 0.06);
+    fill(dc, grp, mix(mix(cap, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
+    glow(dc, LANG, hot == LANG, cell(x0, sc(SYS_LANG)), cap, pal().hover, sc(8));
     let x = x0 + sc(SYS_LANG);
     text(dc, &lang_name(), cell(x0, sc(SYS_LANG)), pal().text, DT_CENTER);
     net_icon(dc, x + sc(SYS_WIFI) / 2, mid, icon_sc(17), f_glyph);
@@ -3572,11 +3574,13 @@ unsafe fn paint(hwnd: HWND) {
         text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
     }
 
-    // time over the date (dimmed), both in the small UI face like Windows' own taskbar; the cell fits the wider line
+    // time over the date: the time in the bar's text face, the date dimmed and small; the cell fits the wider line
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
-    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
+    let ccap = mix(pal().bg, pal().text, 0.06);
+    fill(dc, cb, ccap, sc(8));
+    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, ccap, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
-    SelectObject(dc, f_small);
+    SelectObject(dc, f_txt);
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);

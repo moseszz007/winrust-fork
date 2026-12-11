@@ -3,11 +3,10 @@
 //! a city name resolved through Open-Meteo's geocoding. Without that file it is found once by IP and saved there as
 //! coordinates, because Open-Meteo has no IP lookup. Nothing else leaves the machine.
 use super::*;
-use windows_sys::Win32::Graphics::Gdi::{CreateFontW, DeleteObject, DrawTextW, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HGDIOBJ, TRANSPARENT};
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipCreateFromHDC, GdipCreateLineBrushI, GdipDeleteBrush, GdipDeleteGraphics, GdipFillEllipseI,
-    GdipSetSmoothingMode, GpBrush, GpGraphics, GpLineGradient, Point, SmoothingModeAntiAlias,
-    WrapModeTileFlipXY,
+    GdipCreateFromHDC, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePen,
+    GdipDrawLineI, GdipFillEllipseI, GdipFillPolygonI, GdipSetPenEndCap, GdipSetPenStartCap, GdipSetSmoothingMode,
+    GpBrush, GpGraphics, GpPen, GpSolidFill, Point, SmoothingModeAntiAlias,
 };
 
 static TEMP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN); // °C; MIN = not fetched yet
@@ -321,82 +320,124 @@ fn argb(c: u32, a: u8) -> u32 {
     (a as u32) << 24 | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
 }
 
-/// Glyph and the two gradient colours of the sky badge for a WMO code.
-fn sky(code: i32) -> (char, u32, u32) {
-    match code {
-        0 | 1 => ('\u{E706}', rgb(255, 210, 90), rgb(255, 145, 0)),
-        2 => ('\u{E707}', rgb(150, 200, 255), rgb(70, 140, 230)),
-        3 => ('\u{E753}', rgb(190, 200, 214), rgb(110, 122, 140)),
-        45 | 48 => ('\u{E70B}', rgb(200, 205, 214), rgb(130, 138, 150)),
-        51..=57 | 61..=67 | 80..=82 => ('\u{E708}', rgb(120, 185, 255), rgb(40, 110, 210)),
-        71..=77 | 85..=86 => ('\u{E709}', rgb(220, 240, 255), rgb(140, 180, 230)),
-        95..=99 => ('\u{E70A}', rgb(180, 160, 255), rgb(90, 60, 200)),
-        _ => ('\u{E753}', rgb(180, 190, 205), rgb(110, 120, 135)),
-    }
+fn cloud_color() -> u32 {
+    if style().light() { rgb(116, 132, 154) } else { rgb(228, 235, 246) }
 }
 
-unsafe fn icon_glyph(dc: HDC, cx: i32, cy: i32, ch: char, col: u32, px: i32) {
-    let face = wide("Segoe MDL2 Assets");
-    let f = CreateFontW(
-        -(px * 3 / 5).max(sc(8)),
-        0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 6, 0, face.as_ptr(),
-    );
-    let old = SelectObject(dc, f as HGDIOBJ);
-    SetTextColor(dc, col);
-    SetBkMode(dc, TRANSPARENT as i32);
-    let mut w = [0u16; 2];
-    let mut rc = RECT { left: cx - px / 2, top: cy - px / 2, right: cx + px / 2, bottom: cy + px / 2 };
-    DrawTextW(dc, w.as_mut_ptr(), ch.encode_utf16(&mut w).len() as i32, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(dc, old);
-    DeleteObject(f as HGDIOBJ);
-}
-
-/// The sky for a WMO code in a `size` px box centered on (cx, cy); `size` 16 is the bar chip's.
-pub(crate) unsafe fn symbol(dc: HDC, cx: i32, cy: i32, code: i32, size: i32) {
-    let (ch, c1, c2) = sky(code);
-    if size < sc(22) {
-        // the 16 px bar chip: a clean coloured glyph, a badge would be a blob
-        icon_glyph(dc, cx, cy, ch, c1, size);
-        return;
-    }
-    // the panel: a soft vertical gradient badge with a white glyph
-    let r = size / 2;
+unsafe fn with_gp(dc: HDC, f: impl FnOnce(*mut GpGraphics)) {
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(dc, &mut g) == 0 && !g.is_null() {
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-        let mut br: *mut GpLineGradient = null_mut();
-        if GdipCreateLineBrushI(
-            &Point { X: cx, Y: cy - r },
-            &Point { X: cx, Y: cy + r },
-            argb(c1, 255),
-            argb(c2, 255),
-            WrapModeTileFlipXY,
-            &mut br,
-        ) == 0
-            && !br.is_null()
-        {
-            GdipFillEllipseI(g, br as *mut GpBrush, cx - r, cy - r, size, size);
-            GdipDeleteBrush(br as *mut GpBrush);
-        }
+        f(g);
         GdipDeleteGraphics(g);
-    } else {
-        fill(dc, RECT { left: cx - r, top: cy - r, right: cx + r, bottom: cy + r }, c1, size);
     }
-    icon_glyph(dc, cx, cy, ch, rgb(255, 255, 255), size);
 }
 
+unsafe fn ellipse(g: *mut GpGraphics, cx: i32, cy: i32, rx: i32, ry: i32, col: u32) {
+    let mut br: *mut GpSolidFill = null_mut();
+    if GdipCreateSolidFill(argb(col, 255), &mut br) == 0 && !br.is_null() {
+        GdipFillEllipseI(g, br as *mut GpBrush, cx - rx, cy - ry, rx * 2, ry * 2);
+        GdipDeleteBrush(br as *mut GpBrush);
+    }
+}
 
-/// A flat bottom with two bumps on it.
+unsafe fn line(g: *mut GpGraphics, x1: i32, y1: i32, x2: i32, y2: i32, width: i32, col: u32) {
+    let mut pen: *mut GpPen = null_mut();
+    if GdipCreatePen1(argb(col, 255), width.max(1) as f32, 2, &mut pen) == 0 && !pen.is_null() {
+        GdipSetPenStartCap(pen, 2);
+        GdipSetPenEndCap(pen, 2);
+        GdipDrawLineI(g, pen, x1, y1, x2, y2);
+        GdipDeletePen(pen);
+    }
+}
+
+unsafe fn poly(g: *mut GpGraphics, pts: &[Point], col: u32) {
+    let mut br: *mut GpSolidFill = null_mut();
+    if GdipCreateSolidFill(argb(col, 255), &mut br) == 0 && !br.is_null() {
+        GdipFillPolygonI(g, br as *mut GpBrush, pts.as_ptr() as *const _, pts.len() as i32, 0);
+        GdipDeleteBrush(br as *mut GpBrush);
+    }
+}
+
+fn sun_gp(g: *mut GpGraphics, cx: i32, cy: i32, r: i32, col: u32) {
+    unsafe {
+        ellipse(g, cx, cy, r, r, col);
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::PI / 4.0;
+            let (s, c) = a.sin_cos();
+            line(
+                g,
+                cx + (c * r as f32 * 1.35) as i32,
+                cy + (s * r as f32 * 1.35) as i32,
+                cx + (c * r as f32 * 1.95) as i32,
+                cy + (s * r as f32 * 1.95) as i32,
+                (r / 3).max(1),
+                col,
+            );
+        }
+    }
+}
+
+fn cloud_gp(g: *mut GpGraphics, l: i32, t: i32, w: i32, h: i32, col: u32) {
+    unsafe {
+        ellipse(g, l + w / 2, t + h * 68 / 100, w / 2, h * 26 / 100, col);
+        ellipse(g, l + w * 28 / 100, t + h * 55 / 100, h * 28 / 100, h * 28 / 100, col);
+        ellipse(g, l + w * 52 / 100, t + h * 40 / 100, h * 38 / 100, h * 38 / 100, col);
+        ellipse(g, l + w * 76 / 100, t + h * 56 / 100, h * 27 / 100, h * 27 / 100, col);
+    }
+}
+
+pub(crate) unsafe fn symbol(dc: HDC, cx: i32, cy: i32, code: i32, size: i32) {
+    let u = size.max(16);
+    let cloud = cloud_color();
+    with_gp(dc, |g| {
+        let (l, t) = (cx - u / 2, cy - u / 2);
+        match code {
+            0 | 1 => sun_gp(g, cx, cy, u * 5 / 16, rgb(255, 190, 60)),
+            2 => {
+                sun_gp(g, cx - u * 3 / 16, cy - u * 3 / 16, u * 4 / 16, rgb(255, 190, 60));
+                cloud_gp(g, l + u / 16, t + u * 3 / 16, u * 14 / 16, u * 8 / 16, cloud);
+            }
+            45 | 48 => {
+                cloud_gp(g, l + u / 16, t + u / 16, u * 14 / 16, u * 8 / 16, cloud);
+                for k in 0..3 {
+                    let y = t + u * (11 + 2 * k) / 16;
+                    line(g, l + u * 3 / 16, y, l + u * 13 / 16, y, (u / 16).max(1), cloud);
+                }
+            }
+            51..=57 | 61..=67 | 80..=82 => {
+                cloud_gp(g, l + u / 16, t + u / 16, u * 14 / 16, u * 8 / 16, cloud);
+                for k in 0..3 {
+                    let x = l + u * (4 + 4 * k) / 16;
+                    line(g, x, t + u * 10 / 16, x - u / 16, t + u * 14 / 16, (u / 12).max(1), rgb(90, 170, 255));
+                }
+            }
+            71..=77 | 85..=86 => {
+                cloud_gp(g, l + u / 16, t + u / 16, u * 14 / 16, u * 8 / 16, cloud);
+                for k in 0..3 {
+                    let x = l + u * (4 + 4 * k) / 16;
+                    ellipse(g, x, t + u * 12 / 16, (u / 12).max(1), (u / 12).max(1), rgb(205, 228, 255));
+                }
+            }
+            95..=99 => {
+                cloud_gp(g, l + u / 16, t + u / 16, u * 14 / 16, u * 8 / 16, cloud);
+                let pts = [
+                    Point { X: l + u * 9 / 16, Y: t + u * 8 / 16 },
+                    Point { X: l + u * 6 / 16, Y: t + u * 12 / 16 },
+                    Point { X: l + u * 9 / 16, Y: t + u * 12 / 16 },
+                    Point { X: l + u * 7 / 16, Y: t + u * 15 / 16 },
+                    Point { X: l + u * 12 / 16, Y: t + u * 10 / 16 },
+                    Point { X: l + u * 9 / 16, Y: t + u * 10 / 16 },
+                ];
+                poly(g, &pts, rgb(255, 205, 60));
+            }
+            _ => cloud_gp(g, l + u / 16, t + u * 3 / 16, u * 14 / 16, u * 8 / 16, cloud),
+        }
+    });
+}
+
 unsafe fn cloud(dc: HDC, l: i32, t: i32, w: i32, h: i32, col: u32) {
-    let base = (h * 5 + 9) / 10; // a little over half: the flat bottom
-    let by = t + h - base;
-    fill(dc, RECT { left: l, top: by, right: l + w, bottom: t + h }, col, base);
-    let d1 = (h * 11 + 19) / 20; // the small left bump
-    let c1 = (l + w * 3 / 10, by);
-    fill(dc, RECT { left: c1.0 - d1 / 2, top: c1.1 - d1 / 2, right: c1.0 + d1 / 2, bottom: c1.1 + d1 / 2 }, col, d1);
-    let d2 = (h * 17 + 19) / 20; // the big right bump
-    let c2 = (l + w * 3 / 5, by - d2 / 6);
-    fill(dc, RECT { left: c2.0 - d2 / 2, top: c2.1 - d2 / 2, right: c2.0 + d2 / 2, bottom: c2.1 + d2 / 2 }, col, d2);
+    with_gp(dc, |g| cloud_gp(g, l, t, w, h, col));
 }
 
 

@@ -181,6 +181,15 @@ fn main() {
         .title(t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器"))
         .build(&mut win)
         .unwrap();
+    // the search field is a native child control over the custom-painted band: without this the parent paints
+    // over its rectangle on every hover repaint and the edit flickers
+    if let Some(h) = win.handle.hwnd() {
+        unsafe {
+            use winapi::um::winuser::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CLIPCHILDREN};
+            let style = GetWindowLongPtrW(h, GWL_STYLE);
+            SetWindowLongPtrW(h, GWL_STYLE, style | WS_CLIPCHILDREN as isize);
+        }
+    }
     let mut search = nwg::TextInput::default();
     nwg::TextInput::builder()
         .parent(&win)

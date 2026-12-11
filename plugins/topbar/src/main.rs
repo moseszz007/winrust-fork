@@ -2293,6 +2293,10 @@ pub(crate) fn close_bar() {
     thread::spawn(|| unsafe {
         use winrust_common::{launch, proc, settings};
         let with = |exe: &str, arg: &str| proc::pids(exe).into_iter().filter(|&p| proc::cmdline(p).is_some_and(|c| c.contains(arg))).collect::<Vec<_>>();
+        // Give the user's own taskbar back before the bar goes: hide_taskbar() left it hidden and in auto-hide mode.
+        show_taskbar(saved_taskbar_state().unwrap_or(ABS_ALWAYSONTOP as usize));
+        set_work_area(RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) });
+        second::restore_work_areas();
         with("rs-shell.exe", "--overlay").into_iter().for_each(proc::kill); // it restarts a missing bar
         if find_other("Shell_TrayWnd").is_null() {
             with("rust-explorer.exe", "--desktop").into_iter().for_each(proc::kill); // Explorer does not become the shell next to it
@@ -2308,6 +2312,15 @@ pub(crate) fn close_bar() {
             }
         }
         PostMessageW(BAR.load(Relaxed) as HWND, WM_CLOSE, 0, 0);
+        // After the bar's own Shell_TrayWnd is gone, a detached --restore announces TaskbarCreated so app tray icons
+        // move to Explorer's taskbar again (and forgets the saved state).
+        if let Ok(exe) = std::env::current_exe() {
+            let restore_cmd = format!("ping -n 4 127.0.0.1 >nul & \"{}\" --restore", exe.display());
+            let _ = Command::new("cmd.exe")
+                .args(["/c", restore_cmd.as_str()])
+                .creation_flags(NO_WINDOW)
+                .spawn();
+        }
     });
 }
 

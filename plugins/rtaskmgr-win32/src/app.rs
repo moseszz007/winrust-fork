@@ -860,6 +860,7 @@ impl App {
     }
 
     pub fn tick(&self) {
+        let tick_start = Instant::now();
         {
             let ui = self.ui.borrow();
             self.data.borrow_mut().want_gpu_temp = ui.page == Page::Performance && matches!(ui.perf_sel, PerfKind::Gpu(_));
@@ -892,6 +893,12 @@ impl App {
             }
         }
         self.invalidate();
+        if let Some(p) = std::env::var_os("RTASKMGR_TICK_LOG") {
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+                use std::io::Write;
+                let _ = writeln!(f, "{:.1}", tick_start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
     }
 
     pub fn toast(&self, msg: &str) {

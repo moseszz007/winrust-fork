@@ -3,6 +3,7 @@
 use crate::{gpu, hw, perf, net, res::ResCache, startup, store, suspect, sys};
 use std::{
     collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
     time::Instant,
 };
 use store::{Rule, RuleAct};
@@ -113,6 +114,14 @@ struct HistAcc {
     net: f32,
 }
 
+#[derive(Default)]
+struct Aux {
+    svcs: Vec<sys::Svc>,
+    svc_pids: HashMap<u32, Vec<String>>,
+    hung: Vec<(u32, String)>,
+    titles: HashMap<u32, String>,
+}
+
 pub struct Data {
     pub sys: System,
     nets: Option<Networks>,
@@ -120,6 +129,7 @@ pub struct Data {
     ema: HashMap<u32, f32>,
     pub svcs: Vec<sys::Svc>,
     pub svc_pids: HashMap<u32, Vec<String>>,
+    aux: Arc<Mutex<Aux>>, // services / hung windows / titles, refreshed off the UI thread
     pub startup: Vec<startup::Item>,
     pub hist: Vec<Vec<String>>,
     pub series: Series,
@@ -186,6 +196,7 @@ impl Data {
             ema: HashMap::new(),
             svcs: vec![],
             svc_pids: HashMap::new(),
+            aux: Arc::new(Mutex::new(Aux::default())),
             startup: vec![],
             hist: vec![],
             series: Series::default(),
@@ -249,6 +260,20 @@ impl Data {
         self.sysinfo = perf::static_info();
         self.hw_mem = hw::memory_hw();
         self.perf = perf::Perf::new();
+        let aux = self.aux.clone();
+        std::thread::spawn(move || loop {
+            let svcs = sys::services();
+            let mut svc_pids: HashMap<u32, Vec<String>> = HashMap::new();
+            for s in svcs.iter().filter(|s| s.pid != 0) {
+                svc_pids.entry(s.pid).or_default().push(s.name.clone());
+            }
+            let hung = sys::hung_windows();
+            let titles = sys::window_titles();
+            if let Ok(mut a) = aux.lock() {
+                *a = Aux { svcs, svc_pids, hung, titles };
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        });
         if self.is_admin && self.cfg.etw {
             self.etw = net::start();
         }
@@ -296,7 +321,6 @@ impl Data {
             (self.dpc_pct, self.intr_pct) = sys::dpc_share(a, b);
         }
         self.cpu_times = now;
-        self.hung = sys::hung_windows();
         if self.want_gpu_temp || self.cfg.gpu_temp_always {
             for g in self.gpus.iter_mut() {
                 g.temp = gpu::temperature(g.adapter.luid).or_else(|| {
@@ -320,14 +344,12 @@ impl Data {
         if self.ticks % 30 == 1 {
             self.disk_total = disk_capacity();
         }
-        if self.ticks % 5 == 1 {
-            self.svcs = sys::services();
-            self.svc_pids.clear();
-            for s in self.svcs.iter().filter(|s| s.pid != 0) {
-                self.svc_pids.entry(s.pid).or_default().push(s.name.clone());
-            }
+        if let Ok(a) = self.aux.lock() {
+            self.svcs = a.svcs.iter().map(|s| sys::Svc { name: s.name.clone(), display: s.display.clone(), pid: s.pid, running: s.running }).collect();
+            self.svc_pids.clone_from(&a.svc_pids);
+            self.hung.clone_from(&a.hung);
         }
-        let titles = if self.ticks % 2 == 1 { Some(sys::window_titles()) } else { None };
+        let titles = self.aux.lock().ok().map(|a| a.titles.clone());
 
         // ---- подозрительность ----
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());

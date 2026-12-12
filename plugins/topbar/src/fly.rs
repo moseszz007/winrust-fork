@@ -1,7 +1,7 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 use super::*;
-use crate::start_menu::{BottomBar, BuiltinCommand, CommandAction, PowerAction};
+use crate::start_menu::{BottomBar, BuiltinCommand, CommandAction, PowerAction, RecommendedMode};
 use std::sync::Mutex;
 use std::{
     collections::HashMap,
@@ -51,6 +51,7 @@ enum Act {
     App(usize), // index into the filtered list
     Folder(usize),
     StartView(u8), // Start's header switch: 0 = the A–Z list, 1 = categories
+    RecMenu,
     Recent(usize), // a recent document in the Recommended block
     SysIcon(usize), // a system place in Start's footer
     SysPlus,    // the + button that adds one
@@ -1546,6 +1547,9 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v.extend((0..folders).map(|j| (pin_cell(pins + j, w), Act::Folder(j))));
             if QUERY.with_borrow(|q| q.is_empty()) {
                 v.extend((0..(rec_rows * 2).min(recent::count() as i32)).map(|i| (rec_cell(i as usize, w, rec_y), Act::Recent(i as usize))));
+                if rec_rows > 0 {
+                    v.push((r(w - 44, rec_y, w - 24, rec_y + 22), Act::RecMenu));
+                }
             }
             v.extend((0..rows).filter_map(|i| {
                 let j = pins + s + i as usize;
@@ -2206,6 +2210,34 @@ unsafe fn folder_menu(hw: HWND, j: usize, x: i32, y: i32) {
     let _ = name;
 }
 
+unsafe fn rec_menu(hw: HWND, x: i32, y: i32) {
+    let cur = crate::start_menu::recommended_prefs().mode;
+    let items = [
+        (RecommendedMode::Auto, t!("Авто", "Auto", ja: "自動", pt: "Automático", zh: "自动")),
+        (RecommendedMode::Recent, t!("Недавние", "Recent", ja: "最近", pt: "Recentes", zh: "最近")),
+        (RecommendedMode::Frequent, t!("Частые", "Frequent", ja: "よく使う", pt: "Frequentes", zh: "常用")),
+    ];
+    let m = CreatePopupMenu();
+    for (i, (mode, label)) in items.iter().enumerate() {
+        let flags = MF_STRING | if *mode == cur { MF_CHECKED } else { 0 };
+        AppendMenuW(m, flags, 100 + i, wide(label).as_ptr());
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, null());
+    AppendMenuW(m, MF_STRING, 200, wide(t!("Скрыть блок", "Hide section", ja: "セクションを隠す", pt: "Ocultar seção", zh: "隐藏此部分")).as_ptr());
+    let mut pt = POINT { x, y };
+    ClientToScreen(hw, &mut pt);
+    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
+    DestroyMenu(m);
+    let mode = match cmd {
+        100..=102 => items[(cmd - 100) as usize].0,
+        200 => RecommendedMode::Off,
+        _ => return,
+    };
+    crate::start_menu::set_recommended_mode(mode);
+    recent::refresh();
+    InvalidateRect(hw, null(), 0);
+}
+
 unsafe fn run_act(a: Act, rect: RECT, x: i32) {
     match a {
         Act::VolSlide | Act::BrightSlide => {
@@ -2418,6 +2450,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 InvalidateRect(FH.get(), null(), 0);
             }
         }
+        Act::RecMenu => rec_menu(FH.get(), (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2),
         Act::App(i) => {
             if launch(i) {
                 close();
@@ -3283,6 +3316,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
                 if rec_rows > 0 {
                     text(dc, t!("Рекомендуем", "Recommended", ja: "おすすめ", pt: "Recomendados", zh: "推荐"), r(24, rec_y, w - 24, rec_y + 22), pal().text, DT_LEFT);
+
+                    if let Some((mr, _)) = rects(k).into_iter().find(|(_, a)| *a == Act::RecMenu) {
+                        SelectObject(dc, f_glyph);
+                        text(dc, "\u{E712}", mr, if hot(Act::RecMenu) { pal().text } else { pal().dim }, DT_CENTER);
+                        SelectObject(dc, f_txt);
+                    }
                 }
                 text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
                 // the view switch, right in the header: the A–Z list or the categories
@@ -3694,6 +3733,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
+                (Kind::Start, Some((_, Act::RecMenu))) => rec_menu(hw, x, y),
                 (Kind::Start, Some((_, Act::Folder(j)))) => folder_menu(hw, j, x, y),
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
                 (Kind::Start, Some((_, Act::SysIcon(i)))) => sysicons::menu(hw, i),

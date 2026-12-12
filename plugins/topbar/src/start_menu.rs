@@ -306,6 +306,14 @@ pub fn recommended_prefs() -> RecommendedPrefs {
     load().recommended
 }
 
+pub fn set_recommended_mode(mode: RecommendedMode) {
+    let mut cfg = load();
+    if cfg.recommended.mode != mode {
+        cfg.recommended.mode = mode;
+        let _ = save(&cfg);
+    }
+}
+
 /// The footer's power buttons, deduped and never empty: an empty list falls back to the default four.
 pub fn power_actions() -> Vec<PowerAction> {
     normalize_power(load().bottom.power)

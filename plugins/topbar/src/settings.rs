@@ -211,6 +211,16 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 crate::start_menu::set_start_appearance(crate::start_menu::Appearance::default());
                 crate::fly::start_appearance_changed();
             }));
+            let rec_modes = [
+                (crate::start_menu::RecommendedMode::Auto, t!("Авто", "Auto", ja: "自動", pt: "Automático", zh: "自动").to_string()),
+                (crate::start_menu::RecommendedMode::Recent, t!("Недавние", "Recent", ja: "最近", pt: "Recentes", zh: "最近").to_string()),
+                (crate::start_menu::RecommendedMode::Frequent, t!("Частые", "Frequent", ja: "よく使う", pt: "Frequentes", zh: "常用").to_string()),
+                (crate::start_menu::RecommendedMode::Off, t!("Скрыт", "Hidden", ja: "非表示", pt: "Oculto", zh: "隐藏").to_string()),
+            ];
+            v.push(choice(t!("Блок «Рекомендуем»", "Recommended section", ja: "「おすすめ」セクション", pt: "Seção Recomendados", zh: "“推荐”部分"), &rec_modes, crate::start_menu::recommended_prefs().mode, |m| {
+                crate::start_menu::set_recommended_mode(m);
+                crate::recent::refresh();
+            }));
             v
         }
         1 => {

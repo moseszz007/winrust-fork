@@ -79,15 +79,23 @@ fn load() -> Vec<Item> {
             break;
         }
     }
-    if out.is_empty() {
-        out = most_used();
-    }
     let prefs = crate::start_menu::recommended_prefs();
-    apply_prefs(out, &prefs)
+    match prefs.mode {
+        crate::start_menu::RecommendedMode::Off => Vec::new(),
+        crate::start_menu::RecommendedMode::Frequent => apply_prefs(most_used(), &prefs),
+        crate::start_menu::RecommendedMode::Recent => apply_prefs(out, &prefs),
+        crate::start_menu::RecommendedMode::Auto => {
+            if out.is_empty() { out = most_used(); }
+            apply_prefs(out, &prefs)
+        }
+    }
 }
 
 /// Pinned recommendations first, then the recent list: deduped by path, filtered by kind, capped by `max_items`.
 fn apply_prefs(recent: Vec<Item>, prefs: &RecommendedPrefs) -> Vec<Item> {
+    if prefs.mode == crate::start_menu::RecommendedMode::Off {
+        return Vec::new();
+    }
     let mut v: Vec<Item> = Vec::new();
     for p in &prefs.pinned {
         let show = match p.kind {
@@ -168,5 +176,13 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].name, "A");
         assert_eq!(out[1].name, "b");
+    }
+
+    #[test]
+    fn modes_pick_the_right_source() {
+        use crate::start_menu::RecommendedMode;
+        let mut p = RecommendedPrefs::default();
+        p.mode = RecommendedMode::Off;
+        assert!(apply_prefs(vec![Item { name:"a".into(), path:"a".into(), kind:RecommendedKind::App }], &p).is_empty());
     }
 }

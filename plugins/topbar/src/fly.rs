@@ -1,7 +1,7 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 use super::*;
-use crate::start_menu::{BottomBar, BottomShortcut, BuiltinCommand, CommandAction, PowerAction, RecommendedMode};
+use crate::start_menu::{BottomBar, BottomShortcut, BuiltinCommand, CommandAction, PowerAction, RecommendedMode, StartSort};
 use std::sync::Mutex;
 use std::{
     collections::{HashMap, HashSet},
@@ -52,6 +52,7 @@ enum Act {
     Folder(usize),
     StartView(u8), // Start's header switch: 0 = the A–Z list, 1 = categories
     RecMenu,
+    SortMenu,
     Recent(usize), // a recent document in the Recommended block
     SysIcon(usize), // a system place in Start's footer
     Shortcut(usize),
@@ -1031,6 +1032,28 @@ fn command_rows(q: &str) -> Vec<usize> {
     out
 }
 
+fn sort_rows(rows: &mut [usize], apps: &[(String, Vec<u16>)], first: usize, sort: StartSort) {
+    if sort == StartSort::Az { return; }
+    let pos: Vec<usize> = rows.iter().enumerate().skip(first)
+        .filter(|&(_, &i)| apps.get(i).is_some_and(|a| {
+            let p = wstr(&a.1);
+            !p.starts_with(GROUP) && !p.starts_with(CAT_PREFIX) && !p.starts_with(CALC_PREFIX) && !p.starts_with(CMD_PREFIX) && !p.starts_with(HDR_PREFIX)
+        }))
+        .map(|(k, _)| k)
+        .collect();
+    let mut vals: Vec<usize> = pos.iter().map(|&k| rows[k]).collect();
+    vals.sort_by(|&a, &b| {
+        let na = apps[a].0.to_lowercase();
+        let nb = apps[b].0.to_lowercase();
+        match sort {
+            StartSort::Za => nb.cmp(&na),
+            StartSort::Usage => uses(&nb).cmp(&uses(&na)).then(na.cmp(&nb)),
+            StartSort::Az => na.cmp(&nb),
+        }
+    });
+    for (k, v) in pos.into_iter().zip(vals) { rows[k] = v; }
+}
+
 /// Inserts a synthetic `hdr:<letter>` row before each new letter of the A-Z list; folders keep their own rows.
 fn with_headers(apps: &mut Vec<(String, Vec<u16>)>, paths: &[String], rows: Vec<usize>, first: usize) -> Vec<usize> {
     let mut out = Vec::with_capacity(rows.len() + 8);
@@ -1105,7 +1128,8 @@ fn filtered() -> Vec<usize> {
             return categories_list(&apps, v);
         }
         let paths: Vec<String> = apps.iter().map(|a| wstr(&a.1)).collect();
-        let rows = grouped(&paths, v, &OPEN_GROUP.lock().unwrap());
+        let mut rows = grouped(&paths, v, &OPEN_GROUP.lock().unwrap());
+        sort_rows(&mut rows, &apps, pinned_n, cat_prefs().sort);
         return with_headers(&mut apps, &paths, rows, pinned_n);
     }
     // typed in the wrong layout: those matches come after the direct ones
@@ -1721,6 +1745,9 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 let (list, cats) = view_pills(w, ly);
                 v.push((list, Act::StartView(0)));
                 v.push((cats, Act::StartView(1)));
+                if !CATS.get() {
+                    v.push((r(w - 226, ly - 24, w - 202, ly - 2), Act::SortMenu));
+                }
             }
             if crate::opt(crate::Opt::NoStore) == 0 {
                 v.push((r(w - 96, 24, w - 64, 52), Act::Store)); // the bag, right of the search field
@@ -2401,6 +2428,31 @@ unsafe fn folder_menu(hw: HWND, j: usize, x: i32, y: i32) {
     let _ = name;
 }
 
+unsafe fn sort_menu(hw: HWND, x: i32, y: i32) {
+    let cur = cat_prefs().sort;
+    let items = [
+        (StartSort::Az, t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z")),
+        (StartSort::Za, t!("Я–А", "Z–A", ja: "Z–A", pt: "Z–A", zh: "Z–A")),
+        (StartSort::Usage, t!("По частоте", "By frequency", ja: "使用頻度順", pt: "Por frequência", zh: "按使用频率")),
+    ];
+    let m = CreatePopupMenu();
+    for (i, (s, label)) in items.iter().enumerate() {
+        let flags = MF_STRING | if *s == cur { MF_CHECKED } else { 0 };
+        AppendMenuW(m, flags, 100 + i, wide(label).as_ptr());
+    }
+    let mut pt = POINT { x, y };
+    ClientToScreen(hw, &mut pt);
+    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
+    DestroyMenu(m);
+    if cmd < 100 { return; }
+    let Some(&(s, _)) = items.get((cmd - 100) as usize) else { return };
+    crate::start_menu::set_sort(s);
+    cat_prefs_reload();
+    SCROLL.set(0);
+    SEL.set(usize::MAX);
+    InvalidateRect(hw, null(), 0);
+}
+
 unsafe fn rec_menu(hw: HWND, x: i32, y: i32) {
     let cur = crate::start_menu::recommended_prefs().mode;
     let items = [
@@ -2678,6 +2730,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::RecMenu => rec_menu(FH.get(), (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2),
+        Act::SortMenu => sort_menu(FH.get(), (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2),
         Act::App(i) => {
             let hdr = {
                 let f = filtered();
@@ -3570,6 +3623,13 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     text(dc, labels[i], rr, if active { accent } else { pal().dim }, DT_CENTER);
                 }
                 SelectObject(dc, f_txt);
+                if !CATS.get() {
+                    if let Some((sr, _)) = rects(k).into_iter().find(|(_, a)| *a == Act::SortMenu) {
+                        SelectObject(dc, f_glyph);
+                        text(dc, "\u{E8CB}", sr, if hot(Act::SortMenu) { pal().text } else { pal().dim }, DT_CENTER);
+                        SelectObject(dc, f_txt);
+                    }
+                }
             }
             let in_cats = q_empty && CATS.get();
             if f.is_empty() {

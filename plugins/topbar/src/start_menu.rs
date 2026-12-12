@@ -86,6 +86,11 @@ impl Default for StartView { fn default() -> Self { Self::Az } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum StartSort { Az, Za, Usage }
+impl Default for StartSort { fn default() -> Self { Self::Az } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum IndexMode { Auto, Letters, LettersDigits }
 impl Default for IndexMode { fn default() -> Self { Self::Auto } }
 
@@ -95,13 +100,14 @@ pub struct CategoryPrefs {
     pub view: StartView,
     pub quick_index: bool,
     pub index_mode: IndexMode,
+    pub sort: StartSort,
     pub order: Vec<String>,
     pub hidden: BTreeSet<String>,
     pub overrides: BTreeMap<String, String>,
     pub expanded: BTreeSet<String>,
 }
 impl Default for CategoryPrefs {
-    fn default() -> Self { Self { view: StartView::Az, quick_index: true, index_mode: IndexMode::Auto, order: Vec::new(), hidden: BTreeSet::new(), overrides: BTreeMap::new(), expanded: BTreeSet::new() } }
+    fn default() -> Self { Self { view: StartView::Az, quick_index: true, index_mode: IndexMode::Auto, sort: StartSort::Az, order: Vec::new(), hidden: BTreeSet::new(), overrides: BTreeMap::new(), expanded: BTreeSet::new() } }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -298,6 +304,14 @@ pub fn set_view_categories(on: bool) {
     let v = if on { StartView::Categories } else { StartView::Az };
     if cfg.categories.view != v {
         cfg.categories.view = v;
+        let _ = save(&cfg);
+    }
+}
+
+pub fn set_sort(s: StartSort) {
+    let mut cfg = load();
+    if cfg.categories.sort != s {
+        cfg.categories.sort = s;
         let _ = save(&cfg);
     }
 }

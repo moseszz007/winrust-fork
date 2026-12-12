@@ -57,6 +57,7 @@ enum Act {
     Shortcut(usize),
     SysPlus,    // the + button that adds one
     Power(PowerAction), // Start's footer buttons, from the config's bottom bar
+    PowerMenu,
     Letter(char), // the quick-index rail: jump to the first app starting with this letter
     LetterClose, // click beside the letter grid closes it
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
@@ -256,7 +257,7 @@ fn rec_cell(i: usize, w: i32, ly: i32) -> RECT {
 fn footer_x(w: i32) -> i32 {
     let n = powers().len() as i32;
     let places = if bottom_cfg().system_places { sysicons::count() as i32 + 1 } else { 0 };
-    w - 16 - n * 44 - 10 - places * 38
+    w - 16 - n * 44 - 42 - places * 38
 }
 
 fn shortcut_list() -> Vec<BottomShortcut> {
@@ -292,6 +293,26 @@ unsafe fn run_shortcut(i: usize) {
     let target = wide(&s.target);
     let args = s.args.as_deref().map(wide);
     ShellExecuteW(null_mut(), wide("open").as_ptr(), target.as_ptr(), args.as_ref().map_or(null(), |a| a.as_ptr()), null(), SW_SHOWNORMAL);
+}
+
+unsafe fn power_do(p: PowerAction) {
+    match p {
+        PowerAction::Lock => {
+            let _ = Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn();
+        }
+        PowerAction::Sleep => {
+            std::thread::spawn(|| sleep_now());
+        }
+        PowerAction::Restart => {
+            let _ = Command::new("shutdown").args(["/r", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
+        }
+        PowerAction::Shutdown => {
+            let _ = Command::new("shutdown").args(["/s", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
+        }
+        PowerAction::SignOut => {
+            let _ = Command::new("shutdown").args(["/l"]).creation_flags(NO_WINDOW).spawn();
+        }
+    }
 }
 
 /// The two view pills at the right of Start's "All apps" header: the A–Z list and the categories. 26 px tall, 168 wide.
@@ -1680,6 +1701,10 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v.extend(pw.iter().enumerate().map(|(i, a)| {
                 (r(w - 16 - np * 44 + 44 * i as i32, h - 52, w - 16 - np * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(*a))
             }));
+            let npw = powers().len() as i32;
+            if npw > 0 {
+                v.push((r(w - 16 - npw * 44 - 32, h - 52, w - 16 - npw * 44 - 6, h - 12), Act::PowerMenu));
+            }
             if bottom_cfg().system_places {
                 let n = sysicons::count() as i32;
                 let x0 = footer_x(w);
@@ -2375,6 +2400,43 @@ unsafe fn rec_menu(hw: HWND, x: i32, y: i32) {
     InvalidateRect(hw, null(), 0);
 }
 
+unsafe fn power_menu(hw: HWND, x: i32, y: i32) {
+    let items = powers();
+    let m = CreatePopupMenu();
+    for (i, p) in items.iter().enumerate() {
+        let label = match p {
+            PowerAction::Lock => t!("Заблокировать", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁定"),
+            PowerAction::Sleep => t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠"),
+            PowerAction::Restart => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启"),
+            PowerAction::Shutdown => t!("Выключение", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机"),
+            PowerAction::SignOut => t!("Выйти", "Sign out", ja: "サインアウト", pt: "Sair", zh: "注销"),
+        };
+        AppendMenuW(m, MF_STRING, 100 + i, wide(label).as_ptr());
+    }
+    let mut pt = POINT { x, y };
+    ClientToScreen(hw, &mut pt);
+    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
+    DestroyMenu(m);
+    if cmd < 100 { return; }
+    let Some(&p) = items.get((cmd - 100) as usize) else { return };
+    if matches!(p, PowerAction::Sleep | PowerAction::Restart | PowerAction::Shutdown | PowerAction::SignOut) {
+        let m2 = CreatePopupMenu();
+        let label = match p {
+            PowerAction::Sleep => t!("Подтвердить сон", "Confirm sleep", ja: "スリープを確認", pt: "Confirmar suspender", zh: "确认睡眠"),
+            PowerAction::Restart => t!("Подтвердить перезагрузку", "Confirm restart", ja: "再起動を確認", pt: "Confirmar reiniciar", zh: "确认重启"),
+            PowerAction::Shutdown => t!("Подтвердить выключение", "Confirm shut down", ja: "シャットダウンを確認", pt: "Confirmar desligar", zh: "确认关机"),
+            _ => t!("Подтвердить выход", "Confirm sign out", ja: "サインアウトを確認", pt: "Confirmar sair", zh: "确认注销"),
+        };
+        AppendMenuW(m2, MF_STRING, 1, wide(label).as_ptr());
+        AppendMenuW(m2, MF_STRING, 2, wide(t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消")).as_ptr());
+        let cmd2 = TrackPopupMenu(m2, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
+        DestroyMenu(m2);
+        if cmd2 != 1 { return; }
+    }
+    close();
+    power_do(p);
+}
+
 unsafe fn run_act(a: Act, rect: RECT, x: i32) {
     match a {
         Act::VolSlide | Act::BrightSlide => {
@@ -2623,25 +2685,9 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 return;
             }
             close();
-            match p {
-                PowerAction::Lock => {
-                    let _ = Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn();
-                }
-                PowerAction::Sleep => {
-                    // on its own thread: the call returns only after wake-up
-                    std::thread::spawn(|| sleep_now());
-                }
-                PowerAction::Restart => {
-                    let _ = Command::new("shutdown").args(["/r", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
-                }
-                PowerAction::Shutdown => {
-                    let _ = Command::new("shutdown").args(["/s", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
-                }
-                PowerAction::SignOut => {
-                    let _ = Command::new("shutdown").args(["/l"]).creation_flags(NO_WINDOW).spawn();
-                }
-            }
+            power_do(p);
         }
+        Act::PowerMenu => power_menu(FH.get(), (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2),
         Act::Letter(c) => {
             LETTER_GRID.set(false);
             let f = filtered();
@@ -3725,6 +3771,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             PowerAction::SignOut => "\u{E77B}",
                         };
                         text(dc, glyph, *rc, pal().text, DT_CENTER);
+                    }
+                    Act::PowerMenu => {
+                        g(*a, *rc, pal().bg, pal().hover, sc(8));
+                        SelectObject(dc, f_glyph);
+                        text(dc, "\u{E7E8}", *rc, pal().text, DT_CENTER | DT_VCENTER);
+                        SelectObject(dc, f_txt);
                     }
                     Act::Letter(c) => {
                         SelectObject(dc, f_small);

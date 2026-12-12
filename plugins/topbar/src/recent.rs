@@ -12,11 +12,25 @@ pub struct Item {
 
 thread_local! {
     static CACHE: RefCell<Option<Vec<Item>>> = const { RefCell::new(None) };
+    static MODE: Cell<Option<crate::start_menu::RecommendedMode>> = const { Cell::new(None) };
 }
 
 /// Drops the cache: called when Start opens, so the block shows what was opened since the last time.
 pub fn refresh() {
     CACHE.with_borrow_mut(|c| *c = None);
+    MODE.with(|m| m.set(None));
+}
+
+pub fn mode() -> crate::start_menu::RecommendedMode {
+    MODE.with(|m| m.get()).unwrap_or_else(|| {
+        let v = crate::start_menu::recommended_prefs().mode;
+        MODE.with(|mm| mm.set(Some(v)));
+        v
+    })
+}
+
+pub fn section_visible() -> bool {
+    mode() != crate::start_menu::RecommendedMode::Off
 }
 
 /// Up to eight items, newest first. Files from Windows' own Recent list; when that list is empty (recent items

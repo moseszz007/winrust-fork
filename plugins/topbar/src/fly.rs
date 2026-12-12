@@ -189,6 +189,7 @@ struct StartLayout {
     slots: usize,   // pins + folders, grid cells
     rec_y: i32,
     rec_rows: i32,
+    rec_show: bool,
     list_y: i32,
     rows: i32,
 }
@@ -220,11 +221,12 @@ fn start_layout(f: &[usize], w: i32, h: i32) -> StartLayout {
     } else {
         0
     };
+    let rec_show = !typed && recent::section_visible();
     let rec_y = if slots > 0 { m.header_y + grid_h + m.section_gap } else { m.header_y };
-    let rec_bottom = if rec_rows > 0 { rec_y + m.rec_header_h + rec_rows * m.rec_row_h } else { rec_y };
+    let rec_bottom = if rec_show { rec_y + m.rec_header_h + rec_rows * m.rec_row_h } else { rec_y };
     let list_y = if typed {
         m.typed_list_y
-    } else if rec_rows > 0 {
+    } else if rec_show {
         rec_bottom + m.list_gap
     } else if slots > 0 {
         m.header_y + grid_h + m.section_gap
@@ -240,7 +242,7 @@ fn start_layout(f: &[usize], w: i32, h: i32) -> StartLayout {
         }
     }
     let _ = w;
-    StartLayout { pins, folders, slots, rec_y, rec_rows, list_y, rows }
+    StartLayout { pins, folders, slots, rec_y, rec_rows, rec_show, list_y, rows }
 }
 
 /// A pinned app's grid cell: six columns across the panel.
@@ -1671,14 +1673,14 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         }
         Kind::Start => {
             let f = filtered();
-            let StartLayout { pins, folders, rec_y, rec_rows, list_y: ly, rows, .. } = start_layout(&f, w, h);
+            let StartLayout { pins, folders, rec_y, rec_rows, rec_show, list_y: ly, rows, .. } = start_layout(&f, w, h);
             let s = SCROLL.get();
             let m = crate::start_ui::metrics(&appearance_cfg());
             let mut v: Vec<(RECT, Act)> = (0..pins).map(|i| (pin_cell(i, w), Act::App(i))).collect();
             v.extend((0..folders).map(|j| (pin_cell(pins + j, w), Act::Folder(j))));
             if QUERY.with_borrow(|q| q.is_empty()) {
                 v.extend((0..(rec_rows * 2).min(recent::count() as i32)).map(|i| (rec_cell(i as usize, w, rec_y), Act::Recent(i as usize))));
-                if rec_rows > 0 {
+                if rec_show {
                     v.push((r(w - 44, rec_y, w - 24, rec_y + 22), Act::RecMenu));
                 }
             }
@@ -3502,15 +3504,20 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 SelectObject(dc, f_txt);
             }
             let f = filtered();
-            let StartLayout { pins, slots, rec_y, rec_rows, list_y: ly, rows: _rows, .. } = start_layout(&f, w, h);
+            let StartLayout { pins, slots, rec_y, rec_rows, rec_show, list_y: ly, rows: _rows, .. } = start_layout(&f, w, h);
             let q_empty = q.is_empty();
             if q_empty {
                 SelectObject(dc, f_semi);
                 if slots > 0 {
                     text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 58, w - 24, 82), pal().text, DT_LEFT);
                 }
-                if rec_rows > 0 {
+                if rec_show {
                     text(dc, t!("Рекомендуем", "Recommended", ja: "おすすめ", pt: "Recomendados", zh: "推荐"), r(24, rec_y, w - 24, rec_y + 22), pal().text, DT_LEFT);
+                    if rec_rows == 0 {
+                        SelectObject(dc, f_small);
+                        text(dc, t!("Нет рекомендаций", "Nothing to recommend", ja: "おすすめはありません", pt: "Nada a recomendar", zh: "暂无推荐"), r(24, rec_y + 22, w - 24, rec_y + 44), pal().dim, DT_LEFT);
+                        SelectObject(dc, f_txt);
+                    }
 
                     if let Some((mr, _)) = rects(k).into_iter().find(|(_, a)| *a == Act::RecMenu) {
                         SelectObject(dc, f_glyph);

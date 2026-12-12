@@ -1,7 +1,7 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 use super::*;
-use crate::start_menu::{BottomBar, BuiltinCommand, CommandAction, PowerAction, RecommendedMode};
+use crate::start_menu::{BottomBar, BottomShortcut, BuiltinCommand, CommandAction, PowerAction, RecommendedMode};
 use std::sync::Mutex;
 use std::{
     collections::{HashMap, HashSet},
@@ -54,6 +54,7 @@ enum Act {
     RecMenu,
     Recent(usize), // a recent document in the Recommended block
     SysIcon(usize), // a system place in Start's footer
+    Shortcut(usize),
     SysPlus,    // the + button that adds one
     Power(PowerAction), // Start's footer buttons, from the config's bottom bar
     Letter(char), // the quick-index rail: jump to the first app starting with this letter
@@ -256,6 +257,41 @@ fn footer_x(w: i32) -> i32 {
     let n = powers().len() as i32;
     let places = if bottom_cfg().system_places { sysicons::count() as i32 + 1 } else { 0 };
     w - 16 - n * 44 - 10 - places * 38
+}
+
+fn shortcut_list() -> Vec<BottomShortcut> {
+    let cfg = bottom_cfg();
+    if !cfg.shortcuts.is_empty() {
+        return cfg.shortcuts;
+    }
+    vec![
+        BottomShortcut { id: "explorer".into(), target: "explorer.exe".into(), label: t!("Проводник", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件").into(), icon: None, args: None },
+        BottomShortcut { id: "settings".into(), target: "ms-settings:".into(), label: t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置").into(), icon: None, args: None },
+        BottomShortcut { id: "taskmgr".into(), target: "taskmgr.exe".into(), label: t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器").into(), icon: None, args: None },
+        BottomShortcut { id: "terminal".into(), target: "wt.exe".into(), label: t!("Терминал", "Terminal", ja: "ターミナル", pt: "Terminal", zh: "终端").into(), icon: None, args: None },
+    ]
+}
+
+fn shortcut_x(w: i32) -> i32 {
+    let n = shortcut_list().len() as i32;
+    if n == 0 { footer_x(w) } else { footer_x(w) - n * 38 - 10 }
+}
+
+fn shortcut_glyph(target: &str) -> &'static str {
+    let l = target.to_lowercase();
+    if l.contains("taskmgr") { "\u{E9D9}" }
+    else if l.contains("wt.exe") || l.contains("powershell") || l.contains("cmd.exe") { "\u{E756}" }
+    else if l.starts_with("ms-settings") { "\u{E713}" }
+    else { "\u{E8B7}" }
+}
+
+unsafe fn run_shortcut(i: usize) {
+    let Some(s) = shortcut_list().get(i).cloned() else { return };
+    if s.target.is_empty() { return; }
+    close();
+    let target = wide(&s.target);
+    let args = s.args.as_deref().map(wide);
+    ShellExecuteW(null_mut(), wide("open").as_ptr(), target.as_ptr(), args.as_ref().map_or(null(), |a| a.as_ptr()), null(), SW_SHOWNORMAL);
 }
 
 /// The two view pills at the right of Start's "All apps" header: the A–Z list and the categories. 26 px tall, 168 wide.
@@ -752,8 +788,9 @@ unsafe fn text_highlight(dc: HDC, s: &str, q: &str, rc: RECT, col: u32, accent: 
         text(dc, s, rc, col, DT_LEFT);
         return;
     }
-    let Some(pos) = s.to_lowercase().find(q) else { text(dc, s, rc, col, DT_LEFT); return; };
-    let Some(part) = s.get(pos..pos + q.len()) else { text(dc, s, rc, col, DT_LEFT); return; };
+    let ql = q.to_lowercase();
+    let Some(pos) = s.to_lowercase().find(&ql) else { text(dc, s, rc, col, DT_LEFT); return; };
+    let Some(part) = s.get(pos..pos + ql.len()) else { text(dc, s, rc, col, DT_LEFT); return; };
     let pre = s.get(..pos).unwrap_or("");
     let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     DrawTextW(dc, wide(pre).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
@@ -1649,6 +1686,11 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.extend((0..n).map(|i| (r(x0 + 38 * i, h - 52, x0 + 38 * i + 34, h - 12), Act::SysIcon(i as usize))));
                 v.push((r(x0 + 38 * n, h - 52, x0 + 38 * n + 34, h - 12), Act::SysPlus));
             }
+            let shortcuts = shortcut_list();
+            let sx = shortcut_x(w);
+            v.extend(shortcuts.iter().enumerate().map(|(i, _)| {
+                (r(sx + 38 * i as i32, h - 52, sx + 38 * i as i32 + 34, h - 12), Act::Shortcut(i))
+            }));
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
             if QUERY.with_borrow(|q| q.is_empty()) && !CATS.get() {
                 let prefs = cat_prefs();
@@ -2570,6 +2612,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::SysIcon(i) => {
             sysicons::run(i);
         }
+        Act::Shortcut(i) => run_shortcut(i),
         Act::SysPlus => {
             sysicons::add_menu(FH.get());
         }
@@ -3692,6 +3735,25 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
             }
             drop(apps);
+            let shortcuts = shortcut_list();
+            for (i, s) in shortcuts.iter().enumerate() {
+                let rc = r(shortcut_x(w) + 38 * i as i32, h - 52, shortcut_x(w) + 38 * i as i32 + 34, h - 12);
+                g(Act::Shortcut(i), rc, pal().bg, pal().hover, sc(8));
+                let mut ic = null_mut();
+                if let Some(path) = s.icon.as_deref() {
+                    ic = item_icon(path, sc(18));
+                }
+                if ic.is_null() && !s.target.is_empty() {
+                    ic = item_icon(&s.target, sc(18));
+                }
+                if !ic.is_null() {
+                    DrawIconEx(dc, (rc.left + rc.right - sc(18)) / 2, (rc.top + rc.bottom - sc(18)) / 2, ic, sc(18), sc(18), 0, null_mut(), DI_NORMAL);
+                } else {
+                    SelectObject(dc, f_glyph);
+                    text(dc, shortcut_glyph(&s.target), rc, pal().text, DT_CENTER | DT_VCENTER);
+                    SelectObject(dc, f_txt);
+                }
+            }
             let fp = powers().len() as i32;
             if fp > 0 {
                 let sx = w - 16 - fp * 44 - sc(6);
@@ -3713,7 +3775,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 SelectObject(dc, f_glyph);
                 text(dc, "\u{E77B}", av, pal().text, DT_CENTER | DT_VCENTER);
                 SelectObject(dc, f_txt);
-                text(dc, &label, r(58, h - 52, footer_x(w) - 10, h - 12), pal().text, DT_LEFT | DT_VCENTER);
+                text(dc, &label, r(58, h - 52, shortcut_x(w) - 10, h - 12), pal().text, DT_LEFT | DT_VCENTER);
             }
             if QUERY.with_borrow(|q| q.is_empty()) && LETTER_GRID.get() {
                 let (letters, cols, cell, card_rect) = letter_grid(w, h);

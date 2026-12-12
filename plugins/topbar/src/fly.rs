@@ -453,7 +453,7 @@ pub fn load_apps() {
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
                 if !name.to_lowercase().contains("uninstall") {
-                    let mut label = folder_label(&name).to_string();
+                    let mut label = localized_app(folder_label(&name)).to_string();
                     // Arke is the file manager here: it is listed as "Файлы"
                     if label.eq_ignore_ascii_case("arke") && unsafe { lnk_target(&wide(&p.to_string_lossy())) }.ends_with(r"\arke.exe") {
                         label = t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件").to_string();
@@ -473,7 +473,7 @@ pub fn load_apps() {
     let have: std::collections::HashSet<String> = v.iter().map(|a| a.0.to_lowercase()).collect();
     for (name, id) in apps_folder() {
         let ok = id.contains('!') || id.to_lowercase().ends_with(".exe") || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
-        let label = folder_label(&name).to_string();
+        let label = localized_app(folder_label(&name)).to_string();
         if ok && !have.contains(&label.to_lowercase()) && !name.to_lowercase().contains("uninstall") {
             v.push((label, wide(&format!(r"shell:AppsFolder\{id}"))));
         }
@@ -652,6 +652,35 @@ fn folder_label(name: &str) -> &str {
         "windows system" => "Системные",
         "windows ease of access" => "Специальные возможности Windows",
         "windows powershell" => "Windows PowerShell",
+        _ => name,
+    }
+}
+
+fn localized_app(name: &str) -> &str {
+    match name.trim().to_lowercase().as_str() {
+        "calculator" => t!("Калькулятор", "Calculator", ja: "電卓", pt: "Calculadora", zh: "计算器"),
+        "settings" => t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置"),
+        "task manager" => t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器"),
+        "terminal" => t!("Терминал", "Terminal", ja: "ターミナル", pt: "Terminal", zh: "终端"),
+        "control panel" => t!("Панель управления", "Control Panel", ja: "コントロール パネル", pt: "Painel de Controle", zh: "控制面板"),
+        "file explorer" => t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器"),
+        "command prompt" => t!("Командная строка", "Command Prompt", ja: "コマンド プロンプト", pt: "Prompt de Comando", zh: "命令提示符"),
+        "notepad" => t!("Блокнот", "Notepad", ja: "メモ帳", pt: "Bloco de Notas", zh: "记事本"),
+        "snipping tool" => t!("Ножницы", "Snipping Tool", ja: "Snipping Tool", pt: "Ferramenta de Captura", zh: "截图工具"),
+        "photos" => t!("Фотографии", "Photos", ja: "フォト", pt: "Fotos", zh: "照片"),
+        "camera" => t!("Камера", "Camera", ja: "カメラ", pt: "Câmera", zh: "相机"),
+        "clock" => t!("Часы", "Clock", ja: "時計", pt: "Relógio", zh: "时钟"),
+        "weather" => t!("Погода", "Weather", ja: "天気", pt: "Clima", zh: "天气"),
+        "microsoft store" => t!("Магазин", "Microsoft Store", ja: "Microsoft Store", pt: "Microsoft Store", zh: "Microsoft Store"),
+        "media player" => t!("Проигрыватель", "Media Player", ja: "メディア プレーヤー", pt: "Reprodutor de Mídia", zh: "媒体播放器"),
+        "4g mobile hotspot" => t!("Мобильный хот-спот 4G", "4G Mobile Hotspot", ja: "4G モバイル ホットスポット", pt: "Hotspot móvel 4G", zh: "4G 移动热点"),
+        "windows security" => t!("Безопасность Windows", "Windows Security", ja: "Windows セキュリティ", pt: "Segurança do Windows", zh: "Windows 安全中心"),
+        "windows update" => t!("Центр обновления Windows", "Windows Update", ja: "Windows Update", pt: "Windows Update", zh: "Windows 更新"),
+        "quick assist" => t!("Быстрая помощь", "Quick Assist", ja: "クイック アシスト", pt: "Assistência Rápida", zh: "快速助手"),
+        "remote desktop connection" => t!("Подключение к удалённому рабочему столу", "Remote Desktop Connection", ja: "リモート デスクトップ接続", pt: "Conexão de Área de Trabalho Remota", zh: "远程桌面连接"),
+        "character map" => t!("Таблица символов", "Character Map", ja: "文字コード表", pt: "Mapa de Caracteres", zh: "字符映射表"),
+        "disk cleanup" => t!("Очистка диска", "Disk Cleanup", ja: "ディスク クリーンアップ", pt: "Limpeza de Disco", zh: "磁盘清理"),
+        "run" => t!("Выполнить", "Run", ja: "ファイル名を指定して実行", pt: "Executar", zh: "运行"),
         _ => name,
     }
 }

@@ -275,6 +275,12 @@ pub fn set_category(path: &str, slug: Option<&str>) {
     let _ = save(&cfg);
 }
 
+pub fn set_expanded(slugs: Vec<String>) {
+    let mut cfg = load();
+    cfg.categories.expanded = slugs.into_iter().collect();
+    let _ = save(&cfg);
+}
+
 pub fn folder_of(path: &str) -> Option<String> {
     load().pins.into_iter().find_map(|p| match p {
         PinnedEntry::Folder(f) if f.apps.iter().any(|a| a.path.eq_ignore_ascii_case(path)) => Some(f.id),

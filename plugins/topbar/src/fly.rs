@@ -4,7 +4,7 @@ use super::*;
 use crate::start_menu::{BottomBar, BuiltinCommand, CommandAction, PowerAction, RecommendedMode};
 use std::sync::Mutex;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicI32, Ordering::Relaxed},
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_END, VK_F10, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT};
@@ -503,7 +503,7 @@ const CAT_PREFIX: &str = "cat:";
 const HDR_PREFIX: &str = "hdr:"; // a synthetic Start row: the letter heading of an A-Z section
 const CALC_PREFIX: &str = "calc:"; // a synthetic Start row: the search's calculator result
 const CMD_PREFIX: &str = "cmd:"; // a synthetic Start row: a configured search command
-static OPEN_CAT: Mutex<Option<crate::categories::Cat>> = Mutex::new(None); // the category expanded in Start
+static OPEN_CAT: std::sync::LazyLock<Mutex<HashSet<crate::categories::Cat>>> = std::sync::LazyLock::new(|| Mutex::new(HashSet::new())); // categories expanded in Start
 static CAT_CACHE: Mutex<Option<HashMap<Vec<u16>, crate::categories::Cat>>> = Mutex::new(None); // path → category
 static CAT_PREFS: Mutex<Option<crate::start_menu::CategoryPrefs>> = Mutex::new(None); // row order/hidden, reloaded when Start opens
 static POWERS: Mutex<Option<Vec<PowerAction>>> = Mutex::new(None); // footer power buttons, reloaded when Start opens
@@ -629,7 +629,7 @@ fn grouped(paths: &[String], first: Vec<usize>, open: &str) -> Vec<usize> {
 /// Pinned apps stay in the pinned grid, uninstallers stay out, folders are ignored (their apps are classified one by one).
 fn categories_list(apps: &[(String, Vec<u16>)], first: Vec<usize>) -> Vec<usize> {
     use crate::categories::Cat;
-    let open = *OPEN_CAT.lock().unwrap();
+    let open = OPEN_CAT.lock().unwrap();
     let prefs = cat_prefs();
     let mut by: HashMap<Cat, Vec<usize>> = HashMap::new();
     for (i, (name, path)) in apps.iter().enumerate() {
@@ -652,7 +652,7 @@ fn categories_list(apps: &[(String, Vec<u16>)], first: Vec<usize>) -> Vec<usize>
             continue;
         }
         v.push(ci);
-        if open == Some(cat) {
+        if open.contains(&cat) {
             v.extend(members);
         }
     }
@@ -1940,10 +1940,10 @@ pub fn toggle(k: Kind) {
             Kind::Weather => CITY_EDIT.set(false),
             Kind::Start => {
                 CATS.set(crate::start_menu::view_categories()); // the view the user left Start in
-                *OPEN_CAT.lock().unwrap() = None;
                 LETTER_GRID.set(false);
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 cat_prefs_reload(); // the category rows' order and hidden list may have changed on disk
+                *OPEN_CAT.lock().unwrap() = cat_prefs().expanded.iter().filter_map(|s| crate::categories::from_slug(s)).collect();
                 powers_reload(); // the footer's buttons may have changed on disk
                 search_reload(); // the calculator toggle and the suggestion cap may have changed on disk
                 bottom_reload(); // the profile and the system places may have changed on disk
@@ -2087,8 +2087,12 @@ unsafe fn launch(i: usize) -> bool {
     }
     if let Some(cat) = wstr(&app.1).strip_prefix(CAT_PREFIX).and_then(crate::categories::from_slug) {
         let mut open = OPEN_CAT.lock().unwrap();
-        *open = if *open == Some(cat) { None } else { Some(cat) };
+        if !open.insert(cat) {
+            open.remove(&cat);
+        }
+        let slugs: Vec<String> = open.iter().map(|c| c.slug().to_string()).collect();
         drop(open);
+        crate::start_menu::set_expanded(slugs);
         clamp_scroll();
         InvalidateRect(FH.get(), null(), 0);
         return false; // the panel stays: the apps unfold under the category
@@ -2488,7 +2492,6 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             if CATS.get() != on {
                 CATS.set(on);
                 crate::start_menu::set_view_categories(on);
-                *OPEN_CAT.lock().unwrap() = None;
                 OPEN_GROUP.lock().unwrap().clear();
                 SEL.set(usize::MAX);
                 SCROLL.set(0);
@@ -3492,7 +3495,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         // A category row: a tinted tile with the category's glyph, its name and how many apps it holds, and
                         // a chevron that unfolds them right below. Nothing else in the list looks like this.
                         if let Some(cat) = path.strip_prefix(CAT_PREFIX).and_then(crate::categories::from_slug) {
-                            let opened = *OPEN_CAT.lock().unwrap() == Some(cat);
+                            let opened = OPEN_CAT.lock().unwrap().contains(&cat);
                             let cnt = cat_counts.get(&cat).copied().unwrap_or(0);
                             let tile = RECT { left: rc.left + sc(10), top: rc.top + sc(7), right: rc.left + sc(10) + sc(26), bottom: rc.top + sc(7) + sc(26) };
                             fill(dc, tile, mix(pal().bg, accent, if row_sel { 0.26 } else { 0.15 }), sc(8));

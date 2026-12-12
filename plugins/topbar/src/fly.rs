@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::atomic::{AtomicI32, Ordering::Relaxed},
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_END, VK_F10, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_END, VK_F10, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -734,6 +734,36 @@ fn score(name: &str, q: &str) -> Option<u8> {
     }
 }
 
+fn alias_score(prefs: &crate::start_menu::SearchSettings, path: &str, name: &str, q: &str) -> Option<u8> {
+    if q.is_empty() { return None; }
+    for (key, vals) in &prefs.aliases {
+        let key_match = key.eq_ignore_ascii_case(path)
+            || key.eq_ignore_ascii_case(name)
+            || std::path::Path::new(key).file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(name));
+        if key_match && vals.iter().any(|v| score(&v.to_lowercase(), q).is_some()) {
+            return Some(1);
+        }
+    }
+    None
+}
+
+unsafe fn text_highlight(dc: HDC, s: &str, q: &str, rc: RECT, col: u32, accent: u32) {
+    if q.is_empty() {
+        text(dc, s, rc, col, DT_LEFT);
+        return;
+    }
+    let Some(pos) = s.to_lowercase().find(q) else { text(dc, s, rc, col, DT_LEFT); return; };
+    let Some(part) = s.get(pos..pos + q.len()) else { text(dc, s, rc, col, DT_LEFT); return; };
+    let pre = s.get(..pos).unwrap_or("");
+    let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    DrawTextW(dc, wide(pre).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+    let mut tm = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    DrawTextW(dc, wide(part).as_ptr(), -1, &mut tm, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+    let x = rc.left + tr.right;
+    fill(dc, RECT { left: x, top: rc.top + sc(7), right: x + tm.right, bottom: rc.bottom - sc(7) }, mix(accent, pal().bg, 0.65), sc(4));
+    text(dc, s, rc, col, DT_LEFT);
+}
+
 // ---------- apps pinned to the Start panel (empty at first; added from right-click menus) ----------
 
 static PINNED: Mutex<Vec<String>> = Mutex::new(Vec::new()); // paths of .lnk / .exe files, in the order they were added
@@ -993,6 +1023,7 @@ fn filtered() -> Vec<usize> {
     }
     // typed in the wrong layout: those matches come after the direct ones
     let fq = flip_layout(&q);
+    let prefs = search_cfg();
     // a folder matched by its Russian label or by its on-disk English name brings the apps inside it (#localized folders)
     let mut groups_hit: std::collections::HashSet<String> = std::collections::HashSet::new();
     for a in apps.iter() {
@@ -1019,9 +1050,16 @@ fn filtered() -> Vec<usize> {
         .filter_map(|(i, a)| {
             let path = wstr(&a.1);
             let n = a.0.to_lowercase();
-            let direct = score(&n, &q).or_else(|| score(&n, &fq).map(|s| s + 4));
+            let direct = score(&n, &q)
+                .or_else(|| score(&n, &fq).map(|s| s + 4))
+                .or_else(|| alias_score(&prefs, &path, &n, &q))
+                .or_else(|| alias_score(&prefs, &path, &n, &fq).map(|s| s + 4));
             let via_group = group_of(&path).filter(|g| groups_hit.contains(*g)).map(|_| 5u8);
-            let s = direct.or(via_group)?;
+            let via_cat = {
+                let cat = cat_of(&wide(&path), &a.0).title().to_lowercase();
+                score(&cat, &q).map(|s| s + 6)
+            };
+            let s = direct.or(via_group).or(via_cat)?;
             Some((s, u32::MAX - uses(&n), i))
         })
         .collect();
@@ -2113,6 +2151,14 @@ unsafe fn launch(i: usize) -> bool {
         bump_name(&app.0); // open() counts only .lnk files
     }
     open(&app.1);
+    true
+}
+
+unsafe fn launch_admin(i: usize) -> bool {
+    let Some(path) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| wstr(&a.1))) else { return false };
+    if path.starts_with("shell:") { return false; }
+    let p = wide(&path);
+    ShellExecuteW(null_mut(), wide("runas").as_ptr(), p.as_ptr(), null(), null(), SW_SHOWNORMAL);
     true
 }
 
@@ -3565,7 +3611,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, accent, sc(3));
                         }
                         let store = path.starts_with("shell:");
-                        text(dc, &app.0, RECT { left: tx, top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
+                        text_highlight(dc, &app.0, &q, RECT { left: tx, top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, accent);
                         SelectObject(dc, f_small);
                         let kind = if sel && !q.is_empty() {
                             "Enter ↵".to_string()
@@ -3884,6 +3930,11 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 _ => {}
             }
             InvalidateRect(hw, null(), 0);
+        }
+        WM_KEYDOWN if k == Kind::Start && wp == VK_RETURN as usize && GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_SHIFT as i32) < 0 => {
+            if launch_admin(SEL.get()) {
+                close();
+            }
         }
         WM_KEYDOWN if k == Kind::Start && (wp == VK_DOWN as usize || wp == VK_UP as usize) => {
             // arrows move the row Enter opens; letter headers are skipped; the list scrolls to keep it in view

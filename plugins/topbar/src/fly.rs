@@ -231,7 +231,14 @@ fn start_layout(f: &[usize], w: i32, h: i32) -> StartLayout {
     } else {
         m.header_y
     };
-    let rows = ((h - list_y - m.list_bottom) / m.list_row_h).max(1);
+    let mut rows = ((h - list_y - m.list_bottom) / m.list_row_h).max(1);
+    if rows > 1 {
+        let last = pins + SCROLL.get() + rows as usize - 1;
+        let is_hdr = f.get(last).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| wstr(&a.1).starts_with(HDR_PREFIX))).unwrap_or(false);
+        if is_hdr {
+            rows -= 1;
+        }
+    }
     let _ = w;
     StartLayout { pins, folders, slots, rec_y, rec_rows, list_y, rows }
 }
@@ -261,16 +268,7 @@ fn footer_x(w: i32) -> i32 {
 }
 
 fn shortcut_list() -> Vec<BottomShortcut> {
-    let cfg = bottom_cfg();
-    if !cfg.shortcuts.is_empty() {
-        return cfg.shortcuts;
-    }
-    vec![
-        BottomShortcut { id: "explorer".into(), target: "explorer.exe".into(), label: t!("Проводник", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件").into(), icon: None, args: None },
-        BottomShortcut { id: "settings".into(), target: "ms-settings:".into(), label: t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置").into(), icon: None, args: None },
-        BottomShortcut { id: "taskmgr".into(), target: "taskmgr.exe".into(), label: t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器").into(), icon: None, args: None },
-        BottomShortcut { id: "terminal".into(), target: "wt.exe".into(), label: t!("Терминал", "Terminal", ja: "ターミナル", pt: "Terminal", zh: "终端").into(), icon: None, args: None },
-    ]
+    bottom_cfg().shortcuts
 }
 
 fn shortcut_x(w: i32) -> i32 {
@@ -333,7 +331,7 @@ fn letter_grid(w: i32, h: i32) -> (Vec<char>, i32, i32, RECT) {
     for &ai in f.iter().skip(pins) {
         let Some(a) = apps.get(ai) else { continue };
         let p = wstr(&a.1);
-        if p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || p.starts_with(CMD_PREFIX) || p.starts_with(CALC_PREFIX) {
+        if p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || p.starts_with(CMD_PREFIX) || p.starts_with(CALC_PREFIX) || p.starts_with(HDR_PREFIX) {
             continue;
         }
         names.push(a.0.clone());
@@ -1725,7 +1723,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     for &ai in f.iter().skip(pins) {
                         let Some(a) = apps.get(ai) else { continue };
                         let p = wstr(&a.1);
-                        if p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || p.starts_with(CMD_PREFIX) || p.starts_with(CALC_PREFIX) {
+                        if p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || p.starts_with(CMD_PREFIX) || p.starts_with(CALC_PREFIX) || p.starts_with(HDR_PREFIX) {
                             continue;
                         }
                         names.push(a.0.clone());
@@ -3794,9 +3792,6 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let mut ic = null_mut();
                 if let Some(path) = s.icon.as_deref() {
                     ic = item_icon(path, sc(18));
-                }
-                if ic.is_null() && !s.target.is_empty() {
-                    ic = item_icon(&s.target, sc(18));
                 }
                 if !ic.is_null() {
                     DrawIconEx(dc, (rc.left + rc.right - sc(18)) / 2, (rc.top + rc.bottom - sc(18)) / 2, ic, sc(18), sc(18), 0, null_mut(), DI_NORMAL);

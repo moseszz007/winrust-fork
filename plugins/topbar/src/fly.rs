@@ -57,6 +57,7 @@ enum Act {
     SysPlus,    // the + button that adds one
     Power(PowerAction), // Start's footer buttons, from the config's bottom bar
     Letter(char), // the quick-index rail: jump to the first app starting with this letter
+    LetterClose, // click beside the letter grid closes it
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
@@ -266,6 +267,41 @@ fn view_pills(w: i32, ly: i32) -> (RECT, RECT) {
     (list, cats)
 }
 
+/// The letters available in the A-Z list, the grid's columns, cell size and card rect.
+fn letter_grid(w: i32, h: i32) -> (Vec<char>, i32, i32, RECT) {
+    let f = filtered();
+    let StartLayout { pins, .. } = start_layout(&f, w, h);
+    let apps = APPS.lock().unwrap();
+    let mut names: Vec<String> = Vec::new();
+    for &ai in f.iter().skip(pins) {
+        let Some(a) = apps.get(ai) else { continue };
+        let p = wstr(&a.1);
+        if p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || p.starts_with(CMD_PREFIX) || p.starts_with(CALC_PREFIX) {
+            continue;
+        }
+        names.push(a.0.clone());
+    }
+    drop(apps);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let letters = crate::start_menu::index_letters(&refs, cat_prefs().index_mode);
+    let cols = 6;
+    let rows = ((letters.len() as i32 + cols - 1) / cols).max(1);
+    let cell = 36;
+    let pad = 12;
+    let cw = cols * cell + pad * 2;
+    let ch = rows * cell + pad * 2;
+    let card = r((w - cw) / 2, (h - ch) / 2, (w + cw) / 2, (h + ch) / 2);
+    (letters, cols, cell, card)
+}
+
+fn letter_cell(card: RECT, i: usize, cols: i32, cell: i32) -> RECT {
+    let pad = 12;
+    let (col, row) = ((i as i32) % cols, (i as i32) / cols);
+    let x = card.left + pad + col * cell;
+    let y = card.top + pad + row * cell;
+    r(x, y, x + cell, y + cell)
+}
+
 thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
     static FH: Cell<HWND> = const { Cell::new(null_mut()) };
@@ -283,6 +319,7 @@ thread_local! {
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
     static START_ICONS: RefCell<HashMap<(Vec<u16>, i32), HICON>> = RefCell::new(HashMap::new()); // the pinned tiles, by path and drawn size
     static SEL: Cell<usize> = const { Cell::new(usize::MAX) }; // Start: the row Enter opens (arrow keys move it)
+    static LETTER_GRID: Cell<bool> = const { Cell::new(false) }; // the A-Z jump grid is open
     static MIX_SCROLL: Cell<usize> = const { Cell::new(0) };
     static MIX_PIN: Cell<bool> = const { Cell::new(false) };
     static MIX_MASTER: Cell<(i32, bool)> = const { Cell::new((-1, false)) };
@@ -1605,6 +1642,13 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     }
                 }
             }
+            if QUERY.with_borrow(|q| q.is_empty()) && LETTER_GRID.get() {
+                let (letters, cols, cell, card) = letter_grid(w, h);
+                v.push((r(0, 0, w, h), Act::LetterClose));
+                for (i, &c) in letters.iter().enumerate() {
+                    v.push((letter_cell(card, i, cols, cell), Act::Letter(c)));
+                }
+            }
             v
         }
     }
@@ -1897,6 +1941,7 @@ pub fn toggle(k: Kind) {
             Kind::Start => {
                 CATS.set(crate::start_menu::view_categories()); // the view the user left Start in
                 *OPEN_CAT.lock().unwrap() = None;
+                LETTER_GRID.set(false);
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 cat_prefs_reload(); // the category rows' order and hidden list may have changed on disk
                 powers_reload(); // the footer's buttons may have changed on disk
@@ -2452,6 +2497,15 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         }
         Act::RecMenu => rec_menu(FH.get(), (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2),
         Act::App(i) => {
+            let hdr = {
+                let f = filtered();
+                f.get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| wstr(&a.1).starts_with(HDR_PREFIX))).unwrap_or(false)
+            };
+            if hdr {
+                LETTER_GRID.set(true);
+                InvalidateRect(FH.get(), null(), 0);
+                return;
+            }
             if launch(i) {
                 close();
             }
@@ -2497,6 +2551,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::Letter(c) => {
+            LETTER_GRID.set(false);
             let f = filtered();
             let (sw, sh) = size(Kind::Start);
             let StartLayout { pins, .. } = start_layout(&f, sw, sh);
@@ -2513,6 +2568,10 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 SEL.set(usize::MAX);
                 InvalidateRect(FH.get(), null(), 0);
             }
+        }
+        Act::LetterClose => {
+            LETTER_GRID.set(false);
+            InvalidateRect(FH.get(), null(), 0);
         }
     }
 }
@@ -3583,6 +3642,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     _ => {}
                 }
             }
+            drop(apps);
             let fp = powers().len() as i32;
             if fp > 0 {
                 let sx = w - 16 - fp * 44 - sc(6);
@@ -3605,6 +3665,19 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 text(dc, "\u{E77B}", av, pal().text, DT_CENTER | DT_VCENTER);
                 SelectObject(dc, f_txt);
                 text(dc, &label, r(58, h - 52, footer_x(w) - 10, h - 12), pal().text, DT_LEFT | DT_VCENTER);
+            }
+            if QUERY.with_borrow(|q| q.is_empty()) && LETTER_GRID.get() {
+                let (letters, cols, cell, card_rect) = letter_grid(w, h);
+                surface(dc, card_rect, card, sc(16));
+                SelectObject(dc, f_txt);
+                for (i, &c) in letters.iter().enumerate() {
+                    let rc = letter_cell(card_rect, i, cols, cell);
+                    if hot(Act::Letter(c)) {
+                        fill(dc, rc, mix(card, pal().accent, 0.2), sc(8));
+                    }
+                    text(dc, &c.to_string(), rc, pal().text, DT_CENTER | DT_VCENTER);
+                }
+                SelectObject(dc, f_txt);
             }
         }
     }
@@ -3876,7 +3949,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_CHAR => {
             let c = wp as u32;
             if c == 27 {
-                if k == Kind::Weather && CITY_EDIT.get() {
+                if k == Kind::Start && LETTER_GRID.get() {
+                    LETTER_GRID.set(false);
+                } else if k == Kind::Weather && CITY_EDIT.get() {
                     CITY_EDIT.set(false);
                 } else if CTX.with_borrow(|c| c.is_some()) {
                     CTX.set(None);

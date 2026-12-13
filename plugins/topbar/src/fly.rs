@@ -3536,6 +3536,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let cx = (sc(64) + tr.right).min(sc(w - 96)) + sc(1);
             fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, accent, 0);
+            if !q.is_empty() {
+                fill(dc, RECT { left: sc(32), top: sc(53), right: sc(w - 32), bottom: sc(55) }, accent, sc(1));
+            }
             if let Some((kr, ka)) = rects(k).into_iter().find(|(_, a)| *a == Act::Keyboard) {
                 g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
                 SelectObject(dc, f_glyph);
@@ -3641,6 +3644,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         });
                         let sel = i == SEL.get();
                         let row_sel = sel && i >= pins; // the pinned grid is not "selected" the way a list row is
+                        if i < pins {
+                            fill(dc, *rc, mix(pal().bg, pal().text, 0.035), sc(8));
+                        }
                         if pulse > 0.0 || row_sel {
                             BUSY.set(BUSY.get() || pulse > 0.0);
                             fill(dc, *rc, mix(if row_sel { mix(pal().bg, pal().accent, 0.16) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));

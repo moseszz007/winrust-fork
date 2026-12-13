@@ -2110,6 +2110,8 @@ pub fn toggle(k: Kind) {
             Kind::Start => {
                 CATS.set(crate::start_menu::view_categories()); // the view the user left Start in
                 LETTER_GRID.set(false);
+                SCROLL.set(0);
+                SEL.set(usize::MAX);
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 cat_prefs_reload(); // the category rows' order and hidden list may have changed on disk
                 *OPEN_CAT.lock().unwrap() = cat_prefs().expanded.iter().filter_map(|s| crate::categories::from_slug(s)).collect();

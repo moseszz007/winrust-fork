@@ -265,7 +265,7 @@ fn rec_cell(i: usize, w: i32, ly: i32) -> RECT {
 
 /// Left edge of Start's footer buttons: the system places and the +, left of the four power buttons.
 fn footer_x(w: i32) -> i32 {
-    let n = powers().len() as i32;
+    let n = direct_powers().len() as i32;
     let places = if bottom_cfg().system_places { sysicons::count() as i32 + 1 } else { 0 };
     w - 16 - n * 44 - 42 - places * 38
 }
@@ -319,9 +319,12 @@ unsafe fn power_do(p: PowerAction) {
 /// The two view pills at the right of Start's "All apps" header: the A–Z list and the categories. 26 px tall, 168 wide.
 fn view_pills(w: i32, ly: i32) -> (RECT, RECT) {
     let (x1, y1) = (w - 24, ly - 2);
-    let (x0, y0) = (x1 - 168, y1 - 26);
-    let list = r(x0 + 3, y0 + 3, x0 + 3 + 42, y1 - 3);
-    let cats = r(list.right + 2, y0 + 3, x1 - 3, y1 - 3);
+    let (x0, y0) = (x1 - 176, y1 - 28);
+    let pad = 3;
+    let gap = 2;
+    let seg = (x1 - x0 - pad * 2 - gap) / 2;
+    let list = r(x0 + pad, y0 + pad, x0 + pad + seg, y1 - pad);
+    let cats = r(list.right + gap, y0 + pad, x1 - pad, y1 - pad);
     (list, cats)
 }
 
@@ -604,6 +607,10 @@ fn search_reload() {
 fn powers() -> Vec<PowerAction> {
     let mut g = POWERS.lock().unwrap();
     g.get_or_insert_with(crate::start_menu::power_actions).clone()
+}
+
+fn direct_powers() -> Vec<PowerAction> {
+    powers().into_iter().filter(|p| *p != PowerAction::Shutdown).collect()
 }
 
 fn powers_reload() {
@@ -1752,14 +1759,15 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             if crate::opt(crate::Opt::NoStore) == 0 {
                 v.push((r(w - 96, 24, w - 64, 52), Act::Store)); // the bag, right of the search field
             }
-            let pw = powers();
+            let pw = direct_powers();
             let np = pw.len() as i32;
             v.extend(pw.iter().enumerate().map(|(i, a)| {
                 (r(w - 16 - np * 44 + 44 * i as i32, h - 52, w - 16 - np * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(*a))
             }));
-            let npw = powers().len() as i32;
-            if npw > 0 {
-                v.push((r(w - 16 - npw * 44 - 32, h - 52, w - 16 - npw * 44 - 6, h - 12), Act::PowerMenu));
+            let npw = direct_powers().len() as i32;
+            if !powers().is_empty() {
+                let right = w - 16 - npw * 44;
+                v.push((r(right - 32, h - 52, right - 6, h - 12), Act::PowerMenu));
             }
             if bottom_cfg().system_places {
                 let n = sysicons::count() as i32;
@@ -3610,14 +3618,15 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
                 // the view switch, right in the header: the A–Z list or the categories
                 let (list, cats) = view_pills(w, ly);
-                fill(dc, r(list.left - 3, list.top - 3, cats.right + 3, cats.bottom + 3), mix(card, pal().text, 0.05), sc(10));
+                fill(dc, r(list.left - 3, list.top - 3, cats.right + 3, cats.bottom + 3), mix(card, pal().text, 0.06), sc(12));
                 let labels = [t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z"), t!("Категории", "Categories", ja: "カテゴリ", pt: "Categorias", zh: "分类")];
                 for (i, rr) in [list, cats].into_iter().enumerate() {
                     let active = (i == 1) == CATS.get();
                     if active {
-                        fill(dc, rr, mix(pal().bg, accent, 0.22), sc(8));
+                        fill(dc, rr, mix(card, accent, 0.18), sc(9));
+                        fill(dc, RECT { left: rr.left + sc(10), top: rr.bottom - sc(2), right: rr.right - sc(10), bottom: rr.bottom }, accent, sc(2));
                     } else {
-                        g(Act::StartView(i as u8), rr, pal().bg, pal().hover, sc(8));
+                        g(Act::StartView(i as u8), rr, card, pal().hover, sc(9));
                     }
                     SelectObject(dc, f_small);
                     text(dc, labels[i], rr, if active { accent } else { pal().dim }, DT_CENTER);
@@ -3897,7 +3906,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     SelectObject(dc, f_txt);
                 }
             }
-            let fp = powers().len() as i32;
+            let fp = direct_powers().len() as i32;
             if fp > 0 {
                 let sx = w - 16 - fp * 44 - sc(6);
                 fill(dc, RECT { left: sx, top: h - sc(46), right: sx + 1, bottom: h - sc(18) }, pal().line, 0);

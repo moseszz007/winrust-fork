@@ -3525,16 +3525,16 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_txt);
             let q = QUERY.with_borrow(|q| q.clone());
             if q.is_empty() {
-                text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用"), r(64, 20, w - 64, 56), pal().dim, DT_LEFT);
+                text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用"), r(64, 20, w - 96, 56), pal().dim, DT_LEFT);
             } else {
-                text(dc, &q, r(64, 20, w - 64, 56), if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
+                text(dc, &q, r(64, 20, w - 96, 56), if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
             }
             // a still caret: shows where the typing goes (#235)
             let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
             if !q.is_empty() {
                 DrawTextW(dc, wide(&q).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
             }
-            let cx = (sc(64) + tr.right).min(sc(w - 64)) + sc(1);
+            let cx = (sc(64) + tr.right).min(sc(w - 96)) + sc(1);
             fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, accent, 0);
             if let Some((kr, ka)) = rects(k).into_iter().find(|(_, a)| *a == Act::Keyboard) {
                 g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));

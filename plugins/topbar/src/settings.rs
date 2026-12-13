@@ -200,6 +200,10 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 crate::start_menu::set_start_compact(!crate::start_menu::appearance().compact);
                 crate::fly::start_appearance_changed();
             }));
+            v.push(toggle(t!("Стеклянный фон (acrylic)", "Glass background (acrylic)", ja: "ガラス背景 (acrylic)", pt: "Fundo de vidro (acrylic)", zh: "玻璃背景 (acrylic)"), sa.acrylic, || {
+                crate::start_menu::set_start_acrylic(!crate::start_menu::appearance().acrylic);
+                crate::fly::start_appearance_changed();
+            }).hint(t!("виден при прозрачности ниже 100 %", "shows when opacity is below 100%", ja: "不透明度 100% 未満で表示", pt: "aparece com opacidade abaixo de 100%", zh: "不透明度低于 100% 时显示")));
             let start_opts: Vec<_> = [100u8, 85, 70, 55, 40].into_iter().map(|v| (v, pct(v))).collect();
             v.push(choice(t!("Прозрачность меню «Пуск»", "Start menu opacity", ja: "スタート メニューの不透明度", pt: "Opacidade do menu Iniciar", zh: "开始菜单不透明度"), &start_opts, sa.transparency, |v| {
                 crate::start_menu::set_start_transparency(v);

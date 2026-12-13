@@ -1982,6 +1982,23 @@ unsafe fn kill_ghost() {
     }
 }
 
+/// Windows 11 acrylic blur behind the flyout. The export is undocumented and not in user32's import library, so it is
+/// loaded with GetProcAddress. The tint follows the theme background (ABGR with alpha 0xCC).
+unsafe fn apply_acrylic(hw: HWND) {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    #[repr(C)]
+    struct AccentPolicy { state: u32, flags: u32, gradient_color: u32, animation_id: u32 }
+    #[repr(C)]
+    struct Data { attrib: u32, pv: *mut core::ffi::c_void, cb: usize }
+    let lib = LoadLibraryW(wide("user32.dll").as_ptr());
+    if lib == null_mut() { return; }
+    let Some(proc) = GetProcAddress(lib, b"SetWindowCompositionAttribute\0".as_ptr()) else { return; };
+    let f: unsafe extern "system" fn(isize, *mut Data) -> i32 = std::mem::transmute(proc);
+    let mut policy = AccentPolicy { state: 4 /*ACRYLICBLURBEHIND*/, flags: 2, gradient_color: 0xCC00_0000 | (pal().bg & 0x00FF_FFFF), animation_id: 0 };
+    let mut d = Data { attrib: 19 /*WCA_ACCENT_POLICY*/, pv: &mut policy as *mut _ as *mut _, cb: std::mem::size_of::<AccentPolicy>() };
+    f(hw as isize, &mut d);
+}
+
 /// One frame of a flyout fade: opening rises up from the bar while fading in, closing fades out while sinking back down.
 unsafe fn anim_step(hw: HWND) {
     let now = now_ms();
@@ -1997,7 +2014,12 @@ unsafe fn anim_step(hw: HWND) {
     } else if hw == FH.get() {
         let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
         let p = 1.0 - (1.0 - t).powi(3);
-        let op = if FLY.get() == Some(Kind::Start) { appearance_cfg().transparency.clamp(15, 100) as f32 / 100.0 } else { 1.0 };
+        let op = if FLY.get() == Some(Kind::Start) {
+            let a = appearance_cfg();
+            let mut t = a.transparency.clamp(15, 100) as f32 / 100.0;
+            if a.acrylic { t = t.min(0.9); } // leave room for the acrylic blur to show through
+            t
+        } else { 1.0 };
         SetLayeredWindowAttributes(hw, 0, (p * 255.0 * op) as u8, LWA_ALPHA);
         let (x, y) = FIN.get();
         SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -2150,6 +2172,9 @@ pub fn toggle(k: Kind) {
         FIN.set((x, fy));
         T0.set(now_ms());
         SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(20), rr(20)), 1);
+        if k == Kind::Start && crate::start_menu::appearance().acrylic {
+            apply_acrylic(hw);
+        }
         FH.set(hw);
         FLY.set(Some(k));
         ShowWindow(hw, SW_SHOW);

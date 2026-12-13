@@ -196,9 +196,10 @@ pub struct Appearance {
     pub compact: bool,
     pub transparency: u8,
     pub accent: Option<String>,
+    pub acrylic: bool,
 }
 impl Default for Appearance {
-    fn default() -> Self { Self { compact: false, transparency: 100, accent: None } }
+    fn default() -> Self { Self { compact: false, transparency: 100, accent: None, acrylic: false } }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -383,6 +384,12 @@ pub fn set_start_compact(on: bool) {
 pub fn set_start_transparency(v: u8) {
     let mut cfg = load();
     cfg.appearance.transparency = v.clamp(15, 100);
+    let _ = save(&cfg);
+}
+
+pub fn set_start_acrylic(on: bool) {
+    let mut cfg = load();
+    cfg.appearance.acrylic = on;
     let _ = save(&cfg);
 }
 
@@ -724,7 +731,7 @@ mod tests {
     #[test]
     fn new_fields_round_trip() {
         let mut cfg = StartConfig::default();
-        cfg.appearance = Appearance { compact: true, transparency: 55, accent: Some("#112233".into()) };
+        cfg.appearance = Appearance { compact: true, transparency: 55, accent: Some("#112233".into()), acrylic: false };
         cfg.recommended.mode = RecommendedMode::Frequent;
         cfg.categories.expanded.insert("dev".into());
         cfg.search.aliases.insert(r"C:\x\code.exe".into(), vec!["vs".into(), "code".into()]);

@@ -2058,6 +2058,14 @@ fn pin_names_app(args: &str, aumid: &str, id: &str) -> bool {
     args.to_lowercase().strip_prefix(r"shell:appsfolder\").is_some_and(|a| a.eq_ignore_ascii_case(id))
 }
 
+/// Two non-PWA AUMIDs name the same app when they share the app and publisher prefix
+/// (a browser's shortcut AUMID and a running window's AUMID differ only in the trailing hash).
+fn same_app_aumid(a: &str, b: &str) -> bool {
+    let pa: Vec<&str> = a.split('.').collect();
+    let pb: Vec<&str> = b.split('.').collect();
+    pa.len() >= 2 && pb.len() >= 2 && pa[0].eq_ignore_ascii_case(pb[0]) && pa[1].eq_ignore_ascii_case(pb[1])
+}
+
 /// Whether a pin of the same exe may take a window with this AppUserModelID.
 /// A plain window (no AUMID) must not attach to a Store-app pin (explorer.exe + shell:AppsFolder\...), but it may attach
 /// to any other pin of that exe, including browser-profile pins whose window has no AUMID.
@@ -2072,6 +2080,10 @@ fn pin_takes_window(pin_aumid: &str, pin_args: &str, id: &str) -> bool {
         return true;
     }
     if id.is_empty() {
+        return true;
+    }
+    // A browser's shortcut AUMID can carry a stale trailing hash: match the same app by its prefix.
+    if !pin_aumid.is_empty() && !is_app_id(id) && !is_pwa_id(pin_aumid) && same_app_aumid(pin_aumid, id) {
         return true;
     }
     pin_aumid.is_empty() && !is_app_id(id)
@@ -5147,6 +5159,17 @@ mod pin_match_tests {
         }
         // a non-Store generic pin (a real Control Panel shortcut) may take the Control Panel window
         assert!(super::pin_takes_window("", r"shell:::{26EE0668-0000-0000-0000-000000000000}", "microsoft.windows.controlpanel"));
+    }
+
+    #[test]
+    fn same_app_aumid_shared_prefix() {
+        assert!(super::same_app_aumid("vivaldi.zqtwm.aaa", "vivaldi.zqtwm.bbb"));
+        assert!(!super::same_app_aumid("vivaldi.zqtwm.aaa", "vivaldi.zzz.bbb"));
+    }
+
+    #[test]
+    fn vivaldi_stale_aumid_matches_pin() {
+        assert!(super::pin_takes_window("vivaldi.zqtwm.8060", "", "vivaldi.zqtwm.9713"));
     }
 }
 

@@ -2149,7 +2149,7 @@ fn refresh_buttons() {
         let pin = PINS.with_borrow(|p| {
             let mine: Vec<usize> = (0..p.len()).filter(|&i| !p[i].target.is_empty() && p[i].target == exe).collect();
             let id = unsafe { win_meta(w).0 };
-            if let Some(i) = (0..p.len()).find(|&i| pwa_pin_matches(&p[i], &exe, w)) {
+            if let Some(i) = (0..p.len()).find(|&i| pwa_pin_matches(&p[i], &exe, w, &id)) {
                 return Some(i);
             }
             // a pin that names the app itself (a web app/Store pin we made) wins over "same exe" pins: the MAX window
@@ -2288,9 +2288,19 @@ unsafe fn arke_skin(w: HWND) {
     }
 }
 
+/// Whether a window whose AppUserModelID is `id` belongs to a web-app pin: a PWA id of the same app.
+/// A plain browser AUMID ("vivaldi.zqtwm...") names the browser, not the web app, and never matches,
+/// so a browser window showing the app's site is not taken by the app's pin.
+fn pwa_id_belongs(args: &str, pin_aumid: &str, id: &str) -> bool {
+    if let Some(app) = id.strip_prefix("pwa:") {
+        return args.to_lowercase().contains(app);
+    }
+    is_pwa_id(id) && !pin_aumid.is_empty() && same_app_aumid(pin_aumid, id)
+}
+
 /// A pinned web app (a Chrome/Edge/Vivaldi shortcut whose target is the browser's proxy exe with `--app-id=`): its window
 /// runs the browser exe itself, so the target of the pin never equals it. The window title starts with the shortcut's name.
-fn pwa_pin_matches(p: &Pin, exe: &str, w: HWND) -> bool {
+fn pwa_pin_matches(p: &Pin, exe: &str, w: HWND, id: &str) -> bool {
     if !p.args.to_lowercase().contains("--app-id=") {
         return false;
     }
@@ -2299,6 +2309,13 @@ fn pwa_pin_matches(p: &Pin, exe: &str, w: HWND) -> bool {
     if td.is_empty() || td != ed {
         return false;
     }
+    if !id.is_empty() {
+        // The window names a specific app by its AUMID: only the app's own PWA id matches. A plain
+        // browser window showing the app's site carries the browser's AUMID and must not be taken.
+        return pwa_id_belongs(&p.args, &p.aumid, id);
+    }
+    // A Chromium PWA whose window carries no AUMID still names its app in the relaunch command:
+    // fall back to the title (the app's window title contains the shortcut's file stem).
     let name = std::path::Path::new(&wstr_of(&p.lnk)).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     !name.is_empty() && unsafe { window_title(w) }.to_lowercase().contains(&name)
 }
@@ -5227,6 +5244,20 @@ mod pwa_tests {
         assert_eq!(profile_from_cmdline(r#""vivaldi.exe" --profile-directory=Default"#).as_deref(), Some("default"));
         assert_eq!(profile_from_cmdline(r#"vivaldi.exe --profile-directory="Work Profile""#).as_deref(), Some("work profile"));
         assert_eq!(profile_from_cmdline("vivaldi.exe"), None);
+    }
+
+    #[test]
+    fn pwa_pin_rejects_the_browsers_own_window() {
+        let app = "omghhjglnillneipcgleaphbifmofgnh";
+        let args = "--profile-directory=Default --app-id=omghhjglnillneipcgleaphbifmofgnh";
+        // a browser window showing the app's site has the browser's AUMID, not a PWA id
+        assert!(!super::pwa_id_belongs(args, "vivaldi._crx_omghhhbifmofgnh.1111", "vivaldi.zqtwm.2222"));
+        // the web app's own window (stale trailing hash) belongs
+        assert!(super::pwa_id_belongs(args, "vivaldi._crx_omghhhbifmofgnh.1111", "vivaldi._crx_omghhhbifmofgnh.2222"));
+        // a different web app does not belong
+        assert!(!super::pwa_id_belongs(args, "vivaldi._crx_omghhhbifmofgnh.1111", "vivaldi._crx_other.2222"));
+        // a "pwa:" id of the same app belongs
+        assert!(super::pwa_id_belongs(args, "", &format!("pwa:{app}")));
     }
 }
 

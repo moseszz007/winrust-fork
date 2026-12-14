@@ -210,7 +210,7 @@ fn start_layout(f: &[usize], w: i32, h: i32) -> StartLayout {
     let folders = if typed { 0 } else { FOLDERS.lock().unwrap().len().min(18usize.saturating_sub(pins)) };
     let slots = pins + folders;
     let grid_rows = (slots as i32 + START_COLS - 1) / START_COLS;
-    let grid_h = grid_rows * m.tile_h;
+    let grid_h = grid_rows * m.tile_h + (grid_rows - 1).max(0) * m.grid_gap;
     let rec_n = if typed { 0 } else { recent::count() };
     let rec_rows = if rec_n == 0 {
         0
@@ -250,7 +250,8 @@ fn pin_cell(i: usize, w: i32) -> RECT {
     let m = crate::start_ui::metrics(&appearance_cfg());
     let cell = (w - m.pad_x * 2 - (START_COLS - 1) * m.grid_gap) / START_COLS;
     let (col, row) = ((i as i32) % START_COLS, (i as i32) / START_COLS);
-    r(m.pad_x + col * (cell + m.grid_gap), m.header_y + row * m.tile_h, m.pad_x + col * (cell + m.grid_gap) + cell, m.header_y + row * m.tile_h + m.tile_h)
+    let row_h = m.tile_h + m.grid_gap;
+    r(m.pad_x + col * (cell + m.grid_gap), m.header_y + row * row_h, m.pad_x + col * (cell + m.grid_gap) + cell, m.header_y + row * row_h + m.tile_h)
 }
 
 /// A recent document's cell: two columns of 36 px rows.

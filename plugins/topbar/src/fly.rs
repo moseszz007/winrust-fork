@@ -53,6 +53,7 @@ enum Act {
     StartView(u8), // Start's header switch: 0 = the A–Z list, 1 = categories
     RecMenu,
     SortMenu,
+    ResizeGrip,
     SCtx(usize), // an item of the Start in-window context menu
     FolderViewApp(usize),
     FolderViewClose,
@@ -397,6 +398,8 @@ thread_local! {
     static CATS: Cell<bool> = const { Cell::new(false) }; // Start lists categories instead of the A–Z list
     static FOLDERS_VIEW: Cell<bool> = const { Cell::new(false) }; // Start lists the pinned folders instead of apps
     static START_H: Cell<i32> = const { Cell::new(720) }; // Start's height for this screen, set when it opens
+    static START_W: Cell<i32> = const { Cell::new(700) }; // Start's width, set when it opens / resized
+    static RESIZE: Cell<Option<(i32, i32)>> = const { Cell::new(None) }; // drag-resize: (panel screen left, panel screen bottom)
     static CITY_EDIT: Cell<bool> = const { Cell::new(false) }; // the weather panel's city field is being typed in
     static CITY_BUF: RefCell<String> = const { RefCell::new(String::new()) };
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
@@ -1474,7 +1477,7 @@ fn size(k: Kind) -> (i32, i32) {
                 (360, 270) // a machine with no Wi-Fi card: the cable's own details
             }
         }
-        Kind::Start => (700, START_H.get()),
+        Kind::Start => (START_W.get(), START_H.get()),
         Kind::Menu => (MW, menu_rows().1),
         Kind::Audio => (360, 56 + 46 * crate::audio::devices().len() as i32),
         Kind::Mixer => {
@@ -1914,6 +1917,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     v.push((rc, Act::FolderViewApp(i)));
                 }
             }
+            v.push((r(w - 26, 6, w - 8, 22), Act::ResizeGrip));
             v.extend(sctx_rects());
             v
         }
@@ -2192,6 +2196,7 @@ pub fn toggle(k: Kind) {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
         CTX.set(None);
         SCTX.set(None);
+        RESIZE.set(None);
         FOLDER_VIEW.set(None);
         RENAME.set(None);
         QUERY.set(String::new());
@@ -2251,8 +2256,12 @@ pub fn toggle(k: Kind) {
             // the panel fills the screen's height less the bar, so a 720 px Start still fits a 768 px display
             let room = GetSystemMetrics(SM_CYSCREEN) - sc(56);
             let base = ((room as f32 / SCALE.get()) as i32).clamp(420, 720);
-            let hpct = crate::start_menu::appearance().height.clamp(55, 100) as i32;
-            START_H.set((base * hpct / 100).clamp(360, 720));
+            let ap = crate::start_menu::appearance();
+            let max_h = (room as f32 / SCALE.get()) as i32;
+            let h = if ap.height_px > 0 { ap.height_px as i32 } else { base * ap.height.clamp(55, 100) as i32 / 100 };
+            START_H.set(h.clamp(360, max_h.max(360)));
+            let max_w = (GetSystemMetrics(SM_CXSCREEN) as f32 / SCALE.get()) as i32 - 16;
+            START_W.set((if ap.width > 0 { ap.width as i32 } else { 700 }).clamp(480, max_w.max(480)));
             recent::refresh(); // show what was opened since the last time
         }
         let (w, h) = (sc(size(k).0), sc(size(k).1));
@@ -2770,6 +2779,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         }
         Act::RecMenu => rec_menu(FH.get(), (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2),
         Act::SortMenu => sort_menu(FH.get(), (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2),
+        Act::ResizeGrip => {}
         Act::App(i) => {
             let hdr = {
                 let f = filtered();
@@ -3651,6 +3661,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 text(dc, "Ctrl+Space", cap, pal().dim, DT_RIGHT | DT_VCENTER);
                 SelectObject(dc, f_txt);
             }
+            if let Some((gr, _)) = rects(k).into_iter().find(|(_, a)| *a == Act::ResizeGrip) {
+                let c = mix(pal().dim, pal().bg, 0.35);
+                for j in 0..3 {
+                    let d = sc(4 + j * 4);
+                    let y = gr.top + sc(2) + j * sc(4);
+                    fill(dc, RECT { left: gr.right - d - sc(2), top: y, right: gr.right - sc(2), bottom: y + 1 }, c, 0);
+                }
+            }
             let f = filtered();
             let StartLayout { pins, slots, rec_y, rec_rows, rec_show, list_y: ly, rows: _rows, .. } = start_layout(&f, w, h);
             let q_empty = q.is_empty();
@@ -4180,6 +4198,20 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_MOUSEMOVE => {
+            if let Some((left, bottom)) = RESIZE.get() {
+                let mut pt = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut pt);
+                let scf = SCALE.get();
+                let nw = (pt.x - left).clamp((480.0 * scf) as i32, (GetSystemMetrics(SM_CXSCREEN) as f32 - 16.0 * scf) as i32);
+                let nh = (bottom - pt.y).clamp((360.0 * scf) as i32, (GetSystemMetrics(SM_CYSCREEN) as f32 - 56.0 * scf) as i32);
+                START_W.set((nw as f32 / scf) as i32);
+                START_H.set((nh as f32 / scf) as i32);
+                FIN.set((left, bottom - nh));
+                SetWindowPos(hw, null_mut(), left, bottom - nh, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, nw + 1, nh + 1, rr(20), rr(20)), 1);
+                InvalidateRect(hw, null(), 0);
+                return 0;
+            }
             if KNAV.get() {
                 KNAV.set(false);
             }
@@ -4213,6 +4245,13 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_LBUTTONDOWN => {
             KNAV.set(false);
+            if let Some((_, Act::ResizeGrip)) = act_at(k, x, y) {
+                let mut wr: RECT = zeroed();
+                GetWindowRect(hw, &mut wr);
+                RESIZE.set(Some((wr.left, wr.bottom)));
+                SetCapture(hw);
+                return 0;
+            }
             let hit = act_at(k, x, y);
             if SCTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::SCtx(_)))) {
                 SCTX.set(None);
@@ -4258,6 +4297,13 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_LBUTTONUP => {
+            if RESIZE.get().is_some() {
+                RESIZE.set(None);
+                ReleaseCapture();
+                crate::start_menu::set_start_width(START_W.get().max(0) as u16);
+                crate::start_menu::set_start_height_px(START_H.get().max(0) as u16);
+                return 0;
+            }
             if let Some(g) = TILE_GRAB.take() {
                 ReleaseCapture();
                 match tile_under(x, y) {

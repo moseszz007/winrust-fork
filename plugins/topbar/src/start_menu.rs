@@ -198,9 +198,11 @@ pub struct Appearance {
     pub accent: Option<String>,
     pub acrylic: bool,
     pub height: u8,
+    pub width: u16,
+    pub height_px: u16,
 }
 impl Default for Appearance {
-    fn default() -> Self { Self { compact: false, transparency: 100, accent: None, acrylic: false, height: 100 } }
+    fn default() -> Self { Self { compact: false, transparency: 100, accent: None, acrylic: false, height: 100, width: 700, height_px: 0 } }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -455,6 +457,17 @@ pub fn set_start_acrylic(on: bool) {
 pub fn set_start_height(v: u8) {
     let mut cfg = load();
     cfg.appearance.height = v.clamp(55, 100);
+    cfg.appearance.height_px = 0;
+    let _ = save(&cfg);
+}
+pub fn set_start_width(v: u16) {
+    let mut cfg = load();
+    cfg.appearance.width = v.clamp(480, 1400);
+    let _ = save(&cfg);
+}
+pub fn set_start_height_px(v: u16) {
+    let mut cfg = load();
+    cfg.appearance.height_px = if v == 0 { 0 } else { v.clamp(360, 1100) };
     let _ = save(&cfg);
 }
 
@@ -691,6 +704,10 @@ fn normalize(cfg: &mut StartConfig) {
     cfg.search.max_suggestions = cfg.search.max_suggestions.clamp(1, 16);
     cfg.appearance.transparency = cfg.appearance.transparency.clamp(15, 100);
     cfg.appearance.height = cfg.appearance.height.clamp(55, 100);
+    cfg.appearance.width = cfg.appearance.width.clamp(480, 1400);
+    if cfg.appearance.height_px != 0 {
+        cfg.appearance.height_px = cfg.appearance.height_px.clamp(360, 1100);
+    }
 }
 
 #[cfg(test)]
@@ -797,7 +814,7 @@ mod tests {
     #[test]
     fn new_fields_round_trip() {
         let mut cfg = StartConfig::default();
-        cfg.appearance = Appearance { compact: true, transparency: 55, accent: Some("#112233".into()), acrylic: false, height: 90 };
+        cfg.appearance = Appearance { compact: true, transparency: 55, accent: Some("#112233".into()), acrylic: false, height: 90, width: 700, height_px: 0 };
         cfg.recommended.mode = RecommendedMode::Frequent;
         cfg.categories.expanded.insert("dev".into());
         cfg.search.aliases.insert(r"C:\x\code.exe".into(), vec!["vs".into(), "code".into()]);

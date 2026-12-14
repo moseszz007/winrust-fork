@@ -54,6 +54,9 @@ enum Act {
     RecMenu,
     SortMenu,
     SCtx(usize), // an item of the Start in-window context menu
+    FolderViewApp(usize),
+    FolderViewClose,
+    FolderViewBg,
     Recent(usize), // a recent document in the Recommended block
     SysIcon(usize), // a system place in Start's footer
     Shortcut(usize),
@@ -423,6 +426,15 @@ const SCTX_W: i32 = 264; // logical width
 const SCTX_ROW: i32 = 36;
 const SCTX_PAD: i32 = 6;
 const SCTX_SEP: i32 = 9;
+
+thread_local! {
+    static FOLDER_VIEW: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static RENAME: RefCell<Option<(usize, String)>> = const { RefCell::new(None) };
+}
+const FV_COLS: i32 = 4;
+const FV_CELL: i32 = 90;
+const FV_PAD: i32 = 18;
+const FV_TITLE: i32 = 48;
 
 /// January..December in the UI language; Japanese and Chinese name the month by its number (see `month_title`).
 fn month_name(m: i32) -> &'static str {
@@ -1661,6 +1673,25 @@ fn start_ctx(x: i32, y: i32, items: Vec<SCtxItem>, acts: Vec<Option<Box<dyn FnOn
     SCTX.set(Some(SCtx { items, acts, x: mx, y: my }));
 }
 
+fn folder_view_layout(w: i32, h: i32, n: usize) -> (RECT, Vec<RECT>) {
+    let cols = FV_COLS;
+    let rows = (((n as i32).max(1)) + cols - 1) / cols;
+    let cw = (cols * FV_CELL + FV_PAD * 2).min(w - 16);
+    let ch = (FV_TITLE + rows * FV_CELL + FV_PAD).min(h - 16);
+    let cx = (w - cw) / 2;
+    let cy = (h - ch) / 2;
+    let card = r(cx, cy, cx + cw, cy + ch);
+    let mut cells = Vec::new();
+    for i in 0..n {
+        let col = (i as i32) % cols;
+        let row = (i as i32) / cols;
+        let x = cx + FV_PAD + col * FV_CELL;
+        let y = cy + FV_TITLE + row * FV_CELL;
+        cells.push(r(x, y, x + FV_CELL, y + FV_CELL));
+    }
+    (card, cells)
+}
+
 fn sctx_rects() -> Vec<(RECT, Act)> {
     SCTX.with_borrow(|c| match c {
         Some(ctx) => {
@@ -1859,6 +1890,15 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.push((r(0, 0, w, h), Act::LetterClose));
                 for (i, &c) in letters.iter().enumerate() {
                     v.push((letter_cell(card, i, cols, cell), Act::Letter(c)));
+                }
+            }
+            if let Some(j) = FOLDER_VIEW.get() {
+                let n = FOLDERS.lock().unwrap().get(j).map(|f| f.apps.len()).unwrap_or(0);
+                v.push((r(0, 0, w, h), Act::FolderViewClose));
+                let (card, cells) = folder_view_layout(w, h, n);
+                v.push((card, Act::FolderViewBg));
+                for (i, rc) in cells.into_iter().enumerate() {
+                    v.push((rc, Act::FolderViewApp(i)));
                 }
             }
             v.extend(sctx_rects());
@@ -2138,6 +2178,8 @@ pub fn toggle(k: Kind) {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
         CTX.set(None);
         SCTX.set(None);
+        FOLDER_VIEW.set(None);
+        RENAME.set(None);
         QUERY.set(String::new());
         SELALL.set(false);
         SCROLL.set(0);
@@ -2441,21 +2483,20 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
 }
 
 unsafe fn folder_menu(hw: HWND, j: usize, x: i32, y: i32) {
-    let Some((_name, apps)) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())) else { return };
-    let mut items: Vec<SCtxItem> = Vec::new();
-    let mut acts: Vec<Option<Box<dyn FnOnce()>>> = Vec::new();
-    if apps.is_empty() {
-        items.push(SCtxItem { label: t!("(пусто)", "(empty)", ja: "(なし)", pt: "(vazio)", zh: "(空)").to_string(), on: false, danger: false, sep: false });
-        acts.push(None);
-    } else {
-        for app in &apps {
-            let label = std::path::Path::new(app).file_stem().unwrap_or_default().to_string_lossy().to_string();
-            let label = if label.is_empty() { app.clone() } else { label };
-            items.push(SCtxItem { label, on: false, danger: false, sep: false });
-            let ap = app.clone();
-            acts.push(Some(Box::new(move || unsafe { open(&wide(&ap)); })));
-        }
-    }
+    let Some((name, fid)) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.id.clone())) else { return };
+    let items = vec![
+        SCtxItem { label: t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开").to_string(), on: false, danger: false, sep: false },
+        SCtxItem { label: t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名").to_string(), on: false, danger: false, sep: false },
+        SCtxItem { label: String::new(), on: false, danger: false, sep: true },
+        SCtxItem { label: t!("Удалить папку", "Delete folder", ja: "フォルダーを削除", pt: "Excluir pasta", zh: "删除文件夹").to_string(), on: false, danger: true, sep: false },
+    ];
+    let ni = name.clone();
+    let acts: Vec<Option<Box<dyn FnOnce()>>> = vec![
+        Some(Box::new(move || { FOLDER_VIEW.set(Some(j)); })),
+        Some(Box::new(move || { FOLDER_VIEW.set(Some(j)); RENAME.set(Some((j, ni.clone()))); })),
+        None,
+        Some(Box::new(move || { crate::start_menu::delete_folder(&fid); pinned_load(); })),
+    ];
     start_ctx(x, y, items, acts);
     InvalidateRect(hw, null(), 0);
 }
@@ -2724,7 +2765,23 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 close();
             }
         }
-        Act::Folder(j) => folder_menu(FH.get(), j, (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2),
+        Act::Folder(j) => {
+            FOLDER_VIEW.set(Some(j));
+            InvalidateRect(FH.get(), null(), 0);
+        }
+        Act::FolderViewApp(i) => {
+            let j = FOLDER_VIEW.get();
+            if let Some(j) = j {
+                let path = FOLDERS.lock().unwrap().get(j).and_then(|f| f.apps.get(i).cloned());
+                FOLDER_VIEW.set(None);
+                if let Some(p) = path { open(&wide(&p)); }
+            }
+        }
+        Act::FolderViewClose => {
+            FOLDER_VIEW.set(None);
+            InvalidateRect(FH.get(), null(), 0);
+        }
+        Act::FolderViewBg => {}
         Act::Recent(i) => {
             let path = recent::list().get(i).map(|it| it.path.clone());
             if let Some(p) = path {
@@ -3919,6 +3976,44 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
                 SelectObject(dc, f_txt);
             }
+            if let Some(j) = FOLDER_VIEW.get() {
+                let (fname, apps) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())).unwrap_or_default();
+                let (card, cells) = folder_view_layout(w, h, apps.len());
+                fill(dc, card, pal().line, sc(18));
+                fill(dc, inset(card, sc(1)), mix(pal().bg, pal().text, 0.06), sc(17));
+                let renaming = RENAME.with_borrow(|r| r.as_ref().filter(|(rj, _)| *rj == j).map(|(_, b)| b.clone()));
+                SelectObject(dc, f_title);
+                if let Some(buf) = renaming.as_ref() {
+                    text(dc, buf, RECT { left: card.left + sc(FV_PAD), top: card.top + sc(8), right: card.right - sc(FV_PAD), bottom: card.top + sc(FV_TITLE - 16) }, pal().accent, DT_LEFT);
+                    let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    DrawTextW(dc, wide(buf).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+                    let cx = card.left + sc(FV_PAD) + tr.right + sc(1);
+                    fill(dc, RECT { left: cx, top: card.top + sc(12), right: cx + sc(1).max(1), bottom: card.top + sc(FV_TITLE - 20) }, accent, 0);
+                    SelectObject(dc, f_small);
+                    text(dc, t!("Enter — сохранить · Esc — отмена", "Enter — save · Esc — cancel", ja: "Enter — 保存 · Esc — キャンセル", pt: "Enter — salvar · Esc — cancelar", zh: "Enter — 保存 · Esc — 取消"), RECT { left: card.left + sc(FV_PAD), top: card.top + sc(FV_TITLE - 18), right: card.right - sc(FV_PAD), bottom: card.top + sc(FV_TITLE) }, pal().dim, DT_LEFT);
+                } else {
+                    text(dc, &fname, RECT { left: card.left + sc(FV_PAD), top: card.top + sc(8), right: card.right - sc(FV_PAD), bottom: card.top + sc(FV_TITLE) }, pal().text, DT_LEFT);
+                }
+                for (i, rc) in cells.iter().enumerate() {
+                    let Some(app_path) = apps.get(i) else { continue };
+                    g(Act::FolderViewApp(i), *rc, mix(pal().bg, pal().text, 0.06), pal().hover, sc(10));
+                    let sz = sc(32);
+                    let ix = rc.left + (rc.right - rc.left - sz) / 2;
+                    let ic = start_icon(&wide(app_path), sz);
+                    if !ic.is_null() {
+                        DrawIconEx(dc, ix, rc.top + sc(10), ic, sz, sz, 0, null_mut(), DI_NORMAL);
+                    } else {
+                        SelectObject(dc, f_glyph);
+                        text(dc, "\u{E7C3}", RECT { left: ix, top: rc.top + sc(10), right: ix + sz, bottom: rc.top + sc(10) + sz }, pal().dim, DT_CENTER);
+                        SelectObject(dc, f_txt);
+                    }
+                    let label = std::path::Path::new(app_path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    SelectObject(dc, f_small);
+                    text_wrap(dc, &label, RECT { left: rc.left + sc(4), top: rc.bottom - sc(32), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
+                    SelectObject(dc, f_txt);
+                }
+                SelectObject(dc, f_txt);
+            }
             let sctx = SCTX.with_borrow(|c| c.as_ref().map(|c| (c.x, c.y, c.items.iter().map(|it| (it.label.clone(), it.on, it.danger, it.sep)).collect::<Vec<_>>())));
             if let Some((x0, y0, items)) = sctx {
                 let mut mh = sc(SCTX_PAD * 2);
@@ -4224,6 +4319,26 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_CHAR => {
             let c = wp as u32;
+            if k == Kind::Start && RENAME.with_borrow(|r| r.is_some()) {
+                if c == 13 {
+                    if let Some((j, buf)) = RENAME.with_borrow_mut(|r| r.take()) {
+                        let id = FOLDERS.lock().unwrap().get(j).map(|f| f.id.clone());
+                        if let Some(id) = id { crate::start_menu::set_folder_name(&id, &buf); pinned_load(); }
+                    }
+                    InvalidateRect(hw, null(), 0);
+                    return 0;
+                } else if c == 27 {
+                    RENAME.set(None);
+                    InvalidateRect(hw, null(), 0);
+                    return 0;
+                } else if c == 8 {
+                    RENAME.with_borrow_mut(|r| { if let Some((_, b)) = r.as_mut() { b.pop(); } });
+                } else if let Some(ch) = char::from_u32(c).filter(|_| c >= 32) {
+                    RENAME.with_borrow_mut(|r| { if let Some((_, b)) = r.as_mut() { b.push(ch); } });
+                }
+                InvalidateRect(hw, null(), 0);
+                return 0;
+            }
             if c == 27 {
                 if k == Kind::Start && LETTER_GRID.get() {
                     LETTER_GRID.set(false);

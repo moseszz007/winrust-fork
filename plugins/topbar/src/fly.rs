@@ -1837,9 +1837,6 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     v.push((r(w - 226, ly - 24, w - 202, ly - 2), Act::SortMenu));
                 }
             }
-            if crate::opt(crate::Opt::NoStore) == 0 {
-                v.push((r(w - 96, 24, w - 64, 52), Act::Store)); // the bag, right of the search field
-            }
             let pw = powers();
             let np = pw.len() as i32;
             v.extend(pw.iter().enumerate().map(|(i, a)| {
@@ -3613,16 +3610,16 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_txt);
             let q = QUERY.with_borrow(|q| q.clone());
             if q.is_empty() {
-                text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用"), r(64, 20, w - 96, 56), pal().dim, DT_LEFT);
+                text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用"), r(64, 20, w - 146, 56), pal().dim, DT_LEFT);
             } else {
-                text(dc, &q, r(64, 20, w - 96, 56), if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
+                text(dc, &q, r(64, 20, w - 146, 56), if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
             }
             // a still caret: shows where the typing goes (#235)
             let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
             if !q.is_empty() {
                 DrawTextW(dc, wide(&q).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
             }
-            let cx = (sc(64) + tr.right).min(sc(w - 96)) + sc(1);
+            let cx = (sc(64) + tr.right).min(sc(w - 146)) + sc(1);
             fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, accent, 0);
             if !q.is_empty() {
                 fill(dc, RECT { left: sc(32), top: sc(53), right: sc(w - 32), bottom: sc(55) }, accent, sc(1));
@@ -3633,10 +3630,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER); // keyboard
                 SelectObject(dc, f_txt);
             }
-            if let Some((sr, sa)) = rects(k).into_iter().find(|(_, a)| *a == Act::Store) {
-                g(sa, sr, card, mix(card, pal().text, 0.1), sc(12));
-                SelectObject(dc, f_glyph);
-                text(dc, "\u{E719}", sr, if hot(sa) { pal().text } else { pal().dim }, DT_CENTER);
+            {
+                let cap = r(w - 142, 26, w - 64, 50);
+                fill(dc, cap, mix(card, pal().text, 0.06), sc(7));
+                SelectObject(dc, f_small);
+                text(dc, "Ctrl+Space", cap, pal().dim, DT_CENTER | DT_VCENTER);
                 SelectObject(dc, f_txt);
             }
             let f = filtered();

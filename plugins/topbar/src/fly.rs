@@ -383,6 +383,10 @@ thread_local! {
     static CTX: RefCell<Option<(String, i32, i32, u64)>> = const { RefCell::new(None) }; // Wi-Fi right-click menu: network (by name: the list reorders), x, y (px), opened at
     static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
     static SCROLL: Cell<usize> = const { Cell::new(0) };
+    static SCROLL_A: Cell<f32> = const { Cell::new(0.0) }; // Start: animated scroll offset (rows), eases toward SCROLL
+    static SCROLL_MS: Cell<u64> = const { Cell::new(0) }; // last frame of the scroll animation (ms)
+    static START_T0: Cell<u64> = const { Cell::new(0) }; // Start opened at (ms): the tiles' stagger
+    static VIEW_T0: Cell<u64> = const { Cell::new(0) }; // Start's list view changed at (ms): the list slides in
     static SELALL: Cell<bool> = const { Cell::new(false) }; // Ctrl+A in the search: the next key replaces the query
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
     static START_ICONS: RefCell<HashMap<(Vec<u16>, i32), HICON>> = RefCell::new(HashMap::new()); // the pinned tiles, by path and drawn size
@@ -1832,8 +1836,12 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         Kind::Start => {
             let f = filtered();
             let StartLayout { pins, folders, rec_y, rec_rows, rec_show, list_y: ly, rows, .. } = start_layout(&f, w, h);
-            let s = SCROLL.get();
             let m = crate::start_ui::metrics(&appearance_cfg());
+            let maxs = f.len().saturating_sub(pins);
+            let cur = SCROLL_A.get().clamp(0.0, maxs as f32);
+            let s = cur.floor() as usize;
+            let extra = i32::from(cur.fract() > 0.001);
+            let dy = ((cur.floor() - cur) * m.list_row_h as f32 * SCALE.get()) as i32;
             let mut v: Vec<(RECT, Act)> = (0..pins).map(|i| (pin_cell(i, w), Act::App(i))).collect();
             v.extend((0..folders).map(|j| (pin_cell(pins + j, w), Act::Folder(j))));
             if QUERY.with_borrow(|q| q.is_empty()) {
@@ -1842,9 +1850,15 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     v.push((r(w - 44, rec_y, w - 24, rec_y + 22), Act::RecMenu));
                 }
             }
-            v.extend((0..rows).filter_map(|i| {
+            v.extend((0..rows + extra).filter_map(|i| {
                 let j = pins + s + i as usize;
-                (j < f.len()).then(|| (r(m.list_pad_x, ly + m.list_row_h * i, w - m.list_pad_x, ly + m.list_row_h * (i + 1)), Act::App(j)))
+                if j >= f.len() {
+                    return None;
+                }
+                let rc = r(m.list_pad_x, ly + m.list_row_h * i, w - m.list_pad_x, ly + m.list_row_h * (i + 1));
+                let top = (rc.top + dy).max(sc(ly));
+                let bottom = (rc.bottom + dy).min(sc(ly + rows * m.list_row_h));
+                (bottom > top).then(|| (RECT { top, bottom, ..rc }, Act::App(j)))
             }));
             if QUERY.with_borrow(|q| q.is_empty()) {
                 let pills = view_pills(w, ly);
@@ -2202,6 +2216,8 @@ pub fn toggle(k: Kind) {
         QUERY.set(String::new());
         SELALL.set(false);
         SCROLL.set(0);
+        SCROLL_A.set(0.0);
+        SCROLL_MS.set(0);
         SEL.set(usize::MAX); // nothing is highlighted until the arrow keys pick a row
         PASS.set(None);
         NOTE.set(String::new());
@@ -2240,6 +2256,10 @@ pub fn toggle(k: Kind) {
                 FOLDERS_VIEW.set(crate::start_menu::view() == crate::start_menu::StartView::Folders);
                 LETTER_GRID.set(false);
                 SCROLL.set(0);
+                SCROLL_A.set(0.0);
+                SCROLL_MS.set(0);
+                START_T0.set(now_ms());
+                VIEW_T0.set(0);
                 SEL.set(usize::MAX);
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 cat_prefs_reload(); // the category rows' order and hidden list may have changed on disk
@@ -2535,9 +2555,9 @@ unsafe fn sort_menu(hw: HWND, x: i32, y: i32) {
         SCtxItem { label: t!("По частоте", "By frequency", ja: "使用頻度順", pt: "Por frequência", zh: "按使用频率").into(), on: cur == StartSort::Usage, danger: false, sep: false },
     ];
     let acts: Vec<Option<Box<dyn FnOnce()>>> = vec![
-        Some(Box::new(|| { crate::start_menu::set_sort(StartSort::Az); cat_prefs_reload(); SCROLL.set(0); SEL.set(usize::MAX); })),
-        Some(Box::new(|| { crate::start_menu::set_sort(StartSort::Za); cat_prefs_reload(); SCROLL.set(0); SEL.set(usize::MAX); })),
-        Some(Box::new(|| { crate::start_menu::set_sort(StartSort::Usage); cat_prefs_reload(); SCROLL.set(0); SEL.set(usize::MAX); })),
+        Some(Box::new(|| { crate::start_menu::set_sort(StartSort::Az); cat_prefs_reload(); SCROLL.set(0); SCROLL_A.set(0.0); SCROLL_MS.set(0); SEL.set(usize::MAX); })),
+        Some(Box::new(|| { crate::start_menu::set_sort(StartSort::Za); cat_prefs_reload(); SCROLL.set(0); SCROLL_A.set(0.0); SCROLL_MS.set(0); SEL.set(usize::MAX); })),
+        Some(Box::new(|| { crate::start_menu::set_sort(StartSort::Usage); cat_prefs_reload(); SCROLL.set(0); SCROLL_A.set(0.0); SCROLL_MS.set(0); SEL.set(usize::MAX); })),
     ];
     start_ctx(x, y, items, acts);
     InvalidateRect(hw, null(), 0);
@@ -2774,6 +2794,9 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 OPEN_GROUP.lock().unwrap().clear();
                 SEL.set(usize::MAX);
                 SCROLL.set(0);
+                SCROLL_A.set(0.0);
+                SCROLL_MS.set(0);
+                VIEW_T0.set(now_ms());
                 InvalidateRect(FH.get(), null(), 0);
             }
         }
@@ -3672,6 +3695,36 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let f = filtered();
             let StartLayout { pins, slots, rec_y, rec_rows, rec_show, list_y: ly, rows, .. } = start_layout(&f, w, h);
+            // smooth scrolling: the drawn row offset eases toward the target row; keeps animating until it lands
+            let now = now_ms();
+            let m = crate::start_ui::metrics(&appearance_cfg());
+            let maxs = f.len().saturating_sub(pins);
+            if SCROLL.get() > maxs {
+                SCROLL.set(maxs);
+            }
+            let target = SCROLL.get() as f32;
+            let mut cur = SCROLL_A.get().clamp(0.0, maxs as f32);
+            {
+                let dt = now.saturating_sub(SCROLL_MS.get()).min(24) as f32;
+                SCROLL_MS.set(now);
+                let d = target - cur;
+                if d.abs() > 0.015 {
+                    cur += d * (1.0 - (-dt / 55.0).exp());
+                    if (target - cur).abs() < 0.015 {
+                        cur = target;
+                    }
+                    BUSY.set(true);
+                } else {
+                    cur = target;
+                }
+                SCROLL_A.set(cur);
+            }
+            // view switch: the list rows slide in from the right
+            let vk = ease((now.saturating_sub(VIEW_T0.get()) as f32 / 160.0).clamp(0.0, 1.0));
+            if vk < 1.0 {
+                BUSY.set(true);
+            }
+            let vdx = ((1.0 - vk) * sc(12) as f32) as i32;
             let q_empty = q.is_empty();
             if q_empty {
                 SelectObject(dc, f_semi);
@@ -3759,8 +3812,30 @@ unsafe fn paint(hw: HWND, k: Kind) {
             for (rc, a) in &rs {
                 match *a {
                     Act::App(i) => {
+                        let clipped = i >= pins;
+                        let saved = if clipped {
+                            let sdc = SaveDC(dc);
+                            IntersectClipRect(dc, sc(8), sc(ly), sc(w - 8), sc(ly + rows * m.list_row_h));
+                            sdc
+                        } else { 0 };
+                        'row: {
                         // the list is reloaded on a background thread: an index from a moment ago may be gone
-                        let Some(app) = f.get(i).and_then(|&ai| apps.get(ai)) else { continue };
+                        let Some(app) = f.get(i).and_then(|&ai| apps.get(ai)) else { break 'row };
+                        let mut rc_adj: RECT = *rc;
+                        if i < pins {
+                            // the pinned tiles slide in one after another while the panel opens
+                            let e = ease((((now.saturating_sub(START_T0.get())) as f32 - 12.0 * i as f32) / 180.0).clamp(0.0, 1.0));
+                            if e < 1.0 {
+                                BUSY.set(true);
+                            }
+                            let dy = ((1.0 - e) * sc(8) as f32) as i32;
+                            rc_adj.top += dy;
+                            rc_adj.bottom += dy;
+                        } else {
+                            rc_adj.left += vdx;
+                            rc_adj.right += vdx;
+                        }
+                        let rc = &rc_adj;
                         let pulse = JUST.with_borrow(|j| {
                             let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
                             if age < 1.0 && !j.0.is_empty() && app.1 == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
@@ -3804,7 +3879,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             }
                             SelectObject(dc, f_txt);
                             text_wrap(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(46), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
-                            continue;
+                            break 'row;
                         }
                         let path = wstr(&app.1);
                         if let Some(h) = path.strip_prefix(HDR_PREFIX) {
@@ -3812,7 +3887,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             text(dc, h, RECT { left: sc(24), top: rc.top, right: sc(48), bottom: rc.bottom }, mix(pal().text, pal().dim, 0.3), DT_LEFT);
                             fill(dc, RECT { left: sc(52), top: (rc.top + rc.bottom) / 2, right: sc(w - 20), bottom: (rc.top + rc.bottom) / 2 + 1 }, mix(pal().bg, pal().text, 0.09), 0);
                             SelectObject(dc, f_txt);
-                            continue;
+                            break 'row;
                         }
                         let folder = path.strip_prefix(GROUP);
                         // A category row: a tinted tile with the category's glyph, its name and how many apps it holds, and
@@ -3834,7 +3909,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             if sel {
                                 fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, accent, sc(3));
                             }
-                            continue;
+                            break 'row;
                         }
                         // an app under an unfolded category: a hairline guide from the category's tile, a slightly smaller
                         // icon and a deeper indent, so the nesting reads at a glance
@@ -3904,8 +3979,17 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         };
                         text(dc, &kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_txt);
+                        }
+                        if clipped { RestoreDC(dc, saved); }
                     }
                     Act::Folder(j) => {
+                        let e = ease((((now.saturating_sub(START_T0.get())) as f32 - 12.0 * (pins + j) as f32) / 180.0).clamp(0.0, 1.0));
+                        if e < 1.0 {
+                            BUSY.set(true);
+                        }
+                        let fdy = ((1.0 - e) * sc(8) as f32) as i32;
+                        let rc_adj = RECT { top: rc.top + fdy, bottom: rc.bottom + fdy, ..*rc };
+                        let rc = &rc_adj;
                         let (name, apps) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())).unwrap_or_default();
                         g(*a, *rc, bg_at((rc.top + rc.bottom) / 2), hov, sc(8));
                         let n = apps.len();
@@ -3997,7 +4081,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let s = SCROLL.get();
                 let ly_p = sc(ly);
                 let lb_p = sc(ly + rows * mt.list_row_h);
-                if s > 0 {
+                if s > 0 || SCROLL_A.get() > 0.02 {
                     fade_v(dc, RECT { left: sc(12), top: ly_p, right: sc(w - 12), bottom: ly_p + sc(26) }, bg_at(ly_p), 255, 0);
                 }
                 if pins + s + (rows as usize) < f.len() {
@@ -4476,6 +4560,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
                     QUERY.set(String::new()); // Esc clears the search first, the next one closes
                     SCROLL.set(0);
+                    SCROLL_A.set(0.0);
+                    SCROLL_MS.set(0);
                     SEL.set(usize::MAX);
                 } else {
                     close();
@@ -4545,6 +4631,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         }
                     });
                     SCROLL.set(0);
+                    SCROLL_A.set(0.0);
+                    SCROLL_MS.set(0);
                     SEL.set(0);
                     find_loose_exes(hw);
                 }

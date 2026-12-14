@@ -276,6 +276,53 @@ pub fn move_to_folder(path: &str, folder_id: &str) -> bool {
     ok
 }
 
+/// Renames a pinned folder. Returns false if no folder has that id. An empty name keeps the current one.
+pub fn set_folder_name(id: &str, name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    let mut cfg = load();
+    let mut ok = false;
+    for p in &mut cfg.pins {
+        if let PinnedEntry::Folder(f) = p {
+            if f.id == id {
+                f.name = name.to_string();
+                ok = true;
+            }
+        }
+    }
+    if ok {
+        let _ = save(&cfg);
+    }
+    ok
+}
+
+/// Deletes a pinned folder and moves its apps back to the top-level pinned list (deduped). Returns false if no such folder.
+pub fn delete_folder(id: &str) -> bool {
+    let mut cfg = load();
+    let before = cfg.pins.len();
+    let mut lost: Vec<App> = Vec::new();
+    cfg.pins.retain(|p| match p {
+        PinnedEntry::Folder(f) if f.id == id => {
+            lost.extend(f.apps.iter().cloned());
+            false
+        }
+        _ => true,
+    });
+    if cfg.pins.len() == before {
+        return false;
+    }
+    for a in lost {
+        let dup = cfg.pins.iter().any(|p| matches!(p, PinnedEntry::App(x) if x.path.eq_ignore_ascii_case(&a.path)));
+        if !dup {
+            cfg.pins.push(PinnedEntry::App(a));
+        }
+    }
+    let _ = save(&cfg);
+    true
+}
+
 pub fn set_category(path: &str, slug: Option<&str>) {
     let mut cfg = load();
     cfg.set_app_category(path, slug);

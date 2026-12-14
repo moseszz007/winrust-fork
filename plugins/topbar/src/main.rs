@@ -442,6 +442,14 @@ unsafe fn fly_toggle() {
     SetForegroundWindow(w); // so that WM_ACTIVATE tells us when the user clicks elsewhere
 }
 
+/// Hides the hidden-icons tray flyout if it is showing (so another menu/panel is not covered by it).
+pub fn hide_tray_fly() {
+    let w = TRAYFLY.get();
+    if !w.is_null() && unsafe { IsWindowVisible(w) } != 0 {
+        unsafe { ShowWindow(w, SW_HIDE); }
+    }
+}
+
 /// How far the tray flyout still is from its place at opening progress `e` (0..1): it rises toward the bar's far side.
 unsafe fn tf_slide(e: f32) -> i32 {
     let d = ((1.0 - e) * sc(14) as f32) as i32;

@@ -2165,6 +2165,7 @@ pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
 }
 
 pub fn toggle(k: Kind) {
+    crate::hide_tray_fly();
     // The panel counts as open only while its window is alive: Alt+F4 (or anything else destroying the window behind our
     // back) leaves the state saying "open", and then every Win press would only "close" a dead window and never open a new
     // one — the button looks dead until the bar restarts.
@@ -3666,12 +3667,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 for (i, rr) in [list, cats].into_iter().enumerate() {
                     let active = (i == 1) == CATS.get();
                     if active {
-                        fill(dc, rr, mix(card, pal().text, 0.16), sc(9));
+                        fill(dc, rr, mix(card, accent, 0.22), sc(9));
                     } else {
                         g(Act::StartView(i as u8), rr, mix(card, pal().text, 0.05), mix(card, pal().text, 0.11), sc(9));
                     }
                     SelectObject(dc, f_small);
-                    text(dc, labels[i], rr, if active { accent } else { pal().dim }, DT_CENTER);
+                    text(dc, labels[i], rr, if active { pal().text } else { pal().dim }, DT_CENTER);
                 }
                 SelectObject(dc, f_txt);
                 if !CATS.get() {

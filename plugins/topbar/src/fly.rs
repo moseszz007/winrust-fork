@@ -418,6 +418,7 @@ struct SCtx {
     acts: Vec<Option<Box<dyn FnOnce()>>>,
     x: i32,
     y: i32,
+    t0: u64,
 }
 thread_local! {
     static SCTX: RefCell<Option<SCtx>> = const { RefCell::new(None) };
@@ -1670,7 +1671,7 @@ fn start_ctx(x: i32, y: i32, items: Vec<SCtxItem>, acts: Vec<Option<Box<dyn FnOn
     let mh = sctx_height(&items);
     let mx = x.min(pw - sc(SCTX_W) - sc(8)).max(sc(8));
     let my = y.min(ph - mh - sc(8)).max(sc(8));
-    SCTX.set(Some(SCtx { items, acts, x: mx, y: my }));
+    SCTX.set(Some(SCtx { items, acts, x: mx, y: my, t0: unsafe { now_ms() } }));
 }
 
 fn folder_view_layout(w: i32, h: i32, n: usize) -> (RECT, Vec<RECT>) {
@@ -4043,8 +4044,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
                 SelectObject(dc, f_txt);
             }
-            let sctx = SCTX.with_borrow(|c| c.as_ref().map(|c| (c.x, c.y, c.items.iter().map(|it| (it.label.clone(), it.on, it.danger, it.sep)).collect::<Vec<_>>())));
-            if let Some((x0, y0, items)) = sctx {
+            let sctx = SCTX.with_borrow(|c| c.as_ref().map(|c| (c.x, c.y, c.t0, c.items.iter().map(|it| (it.label.clone(), it.on, it.danger, it.sep)).collect::<Vec<_>>())));
+            if let Some((x0, y0, t0, items)) = sctx {
+                let e = ease((now_ms().saturating_sub(t0) as f32 / 110.0).clamp(0.0, 1.0));
+                let dy = ((1.0 - e) * sc(8) as f32) as i32;
+                if e < 1.0 {
+                    BUSY.set(true);
+                }
+                let y0 = y0 + dy;
                 let mut mh = sc(SCTX_PAD * 2);
                 for (_, _, _, sep) in &items { mh += if *sep { sc(SCTX_SEP) } else { sc(SCTX_ROW) }; }
                 let card = RECT { left: x0, top: y0, right: x0 + sc(SCTX_W), bottom: y0 + mh };

@@ -81,7 +81,7 @@ impl Default for RecommendedPrefs {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StartView { Az, Categories }
+pub enum StartView { Az, Categories, Folders }
 impl Default for StartView { fn default() -> Self { Self::Az } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +350,17 @@ pub fn view_categories() -> bool {
 pub fn set_view_categories(on: bool) {
     let mut cfg = load();
     let v = if on { StartView::Categories } else { StartView::Az };
+    if cfg.categories.view != v {
+        cfg.categories.view = v;
+        let _ = save(&cfg);
+    }
+}
+
+pub fn view() -> StartView {
+    load().categories.view
+}
+pub fn set_view(v: StartView) {
+    let mut cfg = load();
     if cfg.categories.view != v {
         cfg.categories.view = v;
         let _ = save(&cfg);

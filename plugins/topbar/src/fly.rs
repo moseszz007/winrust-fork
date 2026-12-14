@@ -210,8 +210,9 @@ unsafe fn recent_icon(path: &str, px: i32) -> HICON {
 fn start_layout(f: &[usize], w: i32, h: i32) -> StartLayout {
     let typed = !QUERY.with_borrow(|q| q.is_empty());
     let m = crate::start_ui::metrics(&appearance_cfg());
-    let pins = if typed { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(18) };
-    let folders = if typed { 0 } else { FOLDERS.lock().unwrap().len().min(18usize.saturating_sub(pins)) };
+    let fv = FOLDERS_VIEW.get();
+    let pins = if typed || fv { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(18) };
+    let folders = if typed { 0 } else if fv { FOLDERS.lock().unwrap().len().min(18) } else { 0 };
     let slots = pins + folders;
     let grid_rows = (slots as i32 + START_COLS - 1) / START_COLS;
     let grid_h = grid_rows * m.tile_h + (grid_rows - 1).max(0) * m.grid_gap;
@@ -320,16 +321,18 @@ unsafe fn power_do(p: PowerAction) {
     }
 }
 
-/// The two view pills at the right of Start's "All apps" header: the A–Z list and the categories. 26 px tall, 168 wide.
-fn view_pills(w: i32, ly: i32) -> (RECT, RECT) {
+fn view_pills(w: i32, ly: i32) -> [RECT; 3] {
     let (x1, y1) = (w - 24, ly - 2);
-    let (x0, y0) = (x1 - 176, y1 - 28);
+    let width = 252;
+    let (x0, y0) = (x1 - width, y1 - 28);
     let pad = 3;
     let gap = 2;
-    let seg = (x1 - x0 - pad * 2 - gap) / 2;
-    let list = r(x0 + pad, y0 + pad, x0 + pad + seg, y1 - pad);
-    let cats = r(list.right + gap, y0 + pad, x1 - pad, y1 - pad);
-    (list, cats)
+    let seg = (width - pad * 2 - gap * 2) / 3;
+    [
+        r(x0 + pad, y0 + pad, x0 + pad + seg, y1 - pad),
+        r(x0 + pad + seg + gap, y0 + pad, x0 + pad + seg + gap + seg, y1 - pad),
+        r(x0 + pad + seg + gap + seg + gap, y0 + pad, x1 - pad, y1 - pad),
+    ]
 }
 
 /// The letters available in the A-Z list, the grid's columns, cell size and card rect.
@@ -393,6 +396,7 @@ thread_local! {
     static MIX_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new());
     static KNAV: Cell<bool> = const { Cell::new(false) }; // the selection was moved by the keyboard: draw the focus ring
     static CATS: Cell<bool> = const { Cell::new(false) }; // Start lists categories instead of the A–Z list
+    static FOLDERS_VIEW: Cell<bool> = const { Cell::new(false) }; // Start lists the pinned folders instead of apps
     static START_H: Cell<i32> = const { Cell::new(720) }; // Start's height for this screen, set when it opens
     static CITY_EDIT: Cell<bool> = const { Cell::new(false) }; // the weather panel's city field is being typed in
     static CITY_BUF: RefCell<String> = const { RefCell::new(String::new()) };
@@ -1142,31 +1146,11 @@ fn skip_headers(f: &[usize], mut i: usize, dir: isize) -> usize {
     i
 }
 
-pub fn dump_az() {
-    let dir = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join("WinRust");
-    if !dir.join("azdump.txt").is_file() {
-        return;
-    }
-    let f = filtered();
-    let apps = APPS.lock().unwrap();
-    let mut s = String::new();
-    for &ai in &f {
-        let Some(a) = apps.get(ai) else { continue };
-        let p = wstr(&a.1);
-        if let Some(h) = p.strip_prefix(HDR_PREFIX) {
-            s.push_str(&format!("HDR {h}\n"));
-        } else if p.starts_with(GROUP) {
-            s.push_str(&format!("GROUP {}\n", a.0));
-        } else if p.starts_with(CAT_PREFIX) {
-            s.push_str(&format!("CAT {}\n", a.0));
-        } else {
-            s.push_str(&format!("APP {}\n", a.0));
-        }
-    }
-    let _ = std::fs::write(dir.join("azdump.log"), s);
-}
 
 fn filtered() -> Vec<usize> {
+    if QUERY.with_borrow(|q| q.is_empty()) && FOLDERS_VIEW.get() {
+        return Vec::new(); // the folders view shows the folder grid, not an app list
+    }
     let q = QUERY.with_borrow(|q| q.to_lowercase());
     let mut apps = APPS.lock().unwrap();
     if q.is_empty() {
@@ -1858,10 +1842,11 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 (j < f.len()).then(|| (r(m.list_pad_x, ly + m.list_row_h * i, w - m.list_pad_x, ly + m.list_row_h * (i + 1)), Act::App(j)))
             }));
             if QUERY.with_borrow(|q| q.is_empty()) {
-                let (list, cats) = view_pills(w, ly);
-                v.push((list, Act::StartView(0)));
-                v.push((cats, Act::StartView(1)));
-                if !CATS.get() {
+                let pills = view_pills(w, ly);
+                v.push((pills[0], Act::StartView(0)));
+                v.push((pills[1], Act::StartView(1)));
+                v.push((pills[2], Act::StartView(2)));
+                if !CATS.get() && !FOLDERS_VIEW.get() {
                     v.push((r(w - 226, ly - 24, w - 202, ly - 2), Act::SortMenu));
                 }
             }
@@ -2192,9 +2177,6 @@ pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
 
 pub fn toggle(k: Kind) {
     crate::hide_tray_fly();
-    if k == Kind::Start {
-        dump_az();
-    }
     // The panel counts as open only while its window is alive: Alt+F4 (or anything else destroying the window behind our
     // back) leaves the state saying "open", and then every Win press would only "close" a dead window and never open a new
     // one — the button looks dead until the bar restarts.
@@ -2248,6 +2230,7 @@ pub fn toggle(k: Kind) {
             Kind::Weather => CITY_EDIT.set(false),
             Kind::Start => {
                 CATS.set(crate::start_menu::view_categories()); // the view the user left Start in
+                FOLDERS_VIEW.set(crate::start_menu::view() == crate::start_menu::StartView::Folders);
                 LETTER_GRID.set(false);
                 SCROLL.set(0);
                 SEL.set(usize::MAX);
@@ -2769,10 +2752,12 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::StartView(mode) => {
-            let on = mode == 1;
-            if CATS.get() != on {
-                CATS.set(on);
-                crate::start_menu::set_view_categories(on);
+            let v = match mode { 0 => crate::start_menu::StartView::Az, 1 => crate::start_menu::StartView::Categories, _ => crate::start_menu::StartView::Folders };
+            let (c, f) = (matches!(v, crate::start_menu::StartView::Categories), matches!(v, crate::start_menu::StartView::Folders));
+            if CATS.get() != c || FOLDERS_VIEW.get() != f {
+                CATS.set(c);
+                FOLDERS_VIEW.set(f);
+                crate::start_menu::set_view(v);
                 OPEN_GROUP.lock().unwrap().clear();
                 SEL.set(usize::MAX);
                 SCROLL.set(0);
@@ -3672,7 +3657,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
             if q_empty {
                 SelectObject(dc, f_semi);
                 if slots > 0 {
-                    text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 58, w - 24, 82), pal().text, DT_LEFT);
+                    let hdr = if FOLDERS_VIEW.get() { t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹") } else { t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定") };
+                    text(dc, hdr, r(24, 58, w - 24, 82), pal().text, DT_LEFT);
                 }
                 if rec_show {
                     text(dc, t!("Рекомендуем", "Recommended", ja: "おすすめ", pt: "Recomendados", zh: "推荐"), r(24, rec_y, w - 24, rec_y + 22), pal().text, DT_LEFT);
@@ -3688,14 +3674,15 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         SelectObject(dc, f_txt);
                     }
                 }
-                text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
-                // the view switch, right in the header: the A–Z list or the categories
-                let (list, cats) = view_pills(w, ly);
-                // a soft neutral track; the active view is a raised neutral pill (no accent fill or underline)
-                fill(dc, r(list.left - 3, list.top - 3, cats.right + 3, cats.bottom + 3), mix(card, pal().text, 0.05), sc(11));
-                let labels = [t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z"), t!("Категории", "Categories", ja: "カテゴリ", pt: "Categorias", zh: "分类")];
-                for (i, rr) in [list, cats].into_iter().enumerate() {
-                    let active = (i == 1) == CATS.get();
+                if !FOLDERS_VIEW.get() {
+                    text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
+                }
+                // the view switch: A–Z list, categories, folders
+                let pills = view_pills(w, ly);
+                fill(dc, r(pills[0].left - 3, pills[0].top - 3, pills[2].right + 3, pills[2].bottom + 3), mix(card, pal().text, 0.05), sc(11));
+                let labels = [t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z"), t!("Категории", "Categories", ja: "カテゴリ", pt: "Categorias", zh: "分类"), t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹")];
+                for (i, rr) in pills.into_iter().enumerate() {
+                    let active = match i { 0 => !CATS.get() && !FOLDERS_VIEW.get(), 1 => CATS.get(), _ => FOLDERS_VIEW.get() };
                     if active {
                         fill(dc, rr, mix(card, accent, 0.22), sc(9));
                     } else {
@@ -3705,7 +3692,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     text(dc, labels[i], rr, if active { pal().text } else { pal().dim }, DT_CENTER);
                 }
                 SelectObject(dc, f_txt);
-                if !CATS.get() {
+                if !CATS.get() && !FOLDERS_VIEW.get() {
                     if let Some((sr, _)) = rects(k).into_iter().find(|(_, a)| *a == Act::SortMenu) {
                         SelectObject(dc, f_glyph);
                         text(dc, "\u{E8CB}", sr, if hot(Act::SortMenu) { pal().text } else { pal().dim }, DT_CENTER);
@@ -3714,7 +3701,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
             }
             let in_cats = q_empty && CATS.get();
-            if f.is_empty() {
+            if f.is_empty() && !FOLDERS_VIEW.get() {
                 if q.is_empty() {
                     text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有"), r(24, ly, w - 24, ly + 30), pal().text, DT_LEFT);
                     text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加"), r(24, ly + 30, w - 24, ly + 58), pal().dim, DT_LEFT);
@@ -4552,12 +4539,14 @@ mod category_view_tests {
 
     #[test]
     fn the_view_pills_do_not_overlap() {
-        let (list, cats) = super::view_pills(640, 366);
-        assert!(list.right < cats.left);
-        assert_eq!(list.top, cats.top);
-        assert_eq!(list.bottom, cats.bottom);
-        assert!(cats.right < 640 - 20);
-        assert!(list.left > 400);
+        let p = super::view_pills(640, 366);
+        assert!(p[0].right < p[1].left);
+        assert!(p[1].right < p[2].left);
+        assert_eq!(p[0].top, p[1].top);
+        assert_eq!(p[1].top, p[2].top);
+        assert_eq!(p[0].bottom, p[2].bottom);
+        assert!(p[2].right < 640 - 20);
+        assert!(p[0].left > 300);
     }
 }
 

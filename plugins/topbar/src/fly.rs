@@ -3598,6 +3598,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
         }
         Kind::Start => {
             let accent = crate::start_ui::accent(&appearance_cfg());
+            fill_gradient(dc, inset(cr, 1), mix(pal().bg, pal().text, 0.035), mix(pal().bg, 0u32, 0.06), sc(20));
             fill(dc, r(20, 1, w - 20, 2), mix(pal().bg, pal().text, 0.13), 0);
             if QUERY.with_borrow(|q| !q.is_empty()) {
                 fill(dc, r(18, 18, w - 18, 58), accent, sc(38));

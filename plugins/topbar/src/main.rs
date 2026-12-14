@@ -61,8 +61,8 @@ use windows_sys::Win32::{
         Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute},
         Gdi::*,
         GdiPlus::{
-            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
-            GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias,
+            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreateLineBrushI, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
+            GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpLineGradient, GpPath, GpSolidFill, PixelOffsetModeHalf, Point, SmoothingModeAntiAlias, WrapModeTileFlipXY,
             GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipFillEllipse, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, UnitPixel,
                     },
     },
@@ -3118,6 +3118,37 @@ unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
     GdipClosePathFigure(path);
     let mut br: *mut GpSolidFill = null_mut();
     GdipCreateSolidFill(0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), &mut br); // COLORREF -> ARGB
+    GdipFillPath(g, br as *mut GpBrush, path);
+    GdipDeleteBrush(br as *mut GpBrush);
+    GdipDeletePath(path);
+    GdipDeleteGraphics(g);
+}
+
+/// Same rounded shape as `fill`, but filled with a top→bottom linear gradient (two COLORREF colours).
+unsafe fn fill_gradient(dc: HDC, r: RECT, top: u32, bottom: u32, rad: i32) {
+    let rad = if style().square() { 0 } else { rad };
+    let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        fill(dc, r, top, rad);
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let (x, y, d) = (r.left as f32, r.top as f32, (rad as f32).min(w).min(h));
+    let mut path: *mut GpPath = null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+    let argb = |c: u32| 0xFF00_0000u32 | (c & 255u32) << 16 | (c & 0xFF00u32) | (c >> 16 & 255u32);
+    let mut br: *mut GpLineGradient = null_mut();
+    GdipCreateLineBrushI(&Point { X: x as i32, Y: y as i32 }, &Point { X: x as i32, Y: (y + h) as i32 }, argb(top), argb(bottom), WrapModeTileFlipXY, &mut br);
     GdipFillPath(g, br as *mut GpBrush, path);
     GdipDeleteBrush(br as *mut GpBrush);
     GdipDeletePath(path);

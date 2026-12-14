@@ -2368,144 +2368,96 @@ unsafe fn launch_admin(i: usize) -> bool {
 /// Right-click menu of a Start app: open, open as administrator, show the shortcut's folder.
 unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     let Some(lnk) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.1.clone())) else { return };
-    let m = CreatePopupMenu();
     let path = wstr(&lnk);
-    if path.starts_with(GROUP) || path.starts_with(CAT_PREFIX) || path.starts_with(CALC_PREFIX) || path.starts_with(CMD_PREFIX) || path.starts_with(HDR_PREFIX) {
-        DestroyMenu(m);
-        return;
-    }
-    let file = !path.starts_with("shell:"); // Store apps have no file to run elevated or to show in a folder
-    // is this app already a button on the bar? file apps are matched by target + arguments, Store apps by their address
+    if path.starts_with(GROUP) || path.starts_with(CAT_PREFIX) || path.starts_with(CALC_PREFIX) || path.starts_with(CMD_PREFIX) || path.starts_with(HDR_PREFIX) { return; }
+    let file = !path.starts_with("shell:");
     let (bar_target, bar_args) = if file { (lnk_target(&lnk), lnk_args(&lnk)) } else { (String::new(), path.clone()) };
-    let on_bar = crate::PINS.with_borrow(|p| {
-        p.iter().position(|x| {
-            if file { x.target == bar_target && x.args.eq_ignore_ascii_case(&bar_args) } else { x.args.eq_ignore_ascii_case(&path) }
-        })
-    });
-    let pin_label = if start_pinned(&path) { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单") };
-    let bar_label = if on_bar.is_some() { t!("Открепить от панели задач", "Unpin from the taskbar", ja: "タスクバーから固定を外す", pt: "Desafixar da barra de tarefas", zh: "从任务栏取消固定") } else { t!("Закрепить на панели задач", "Pin to the taskbar", ja: "タスクバーに固定する", pt: "Fixar na barra de tarefas", zh: "固定到任务栏") };
-    let menu = [
-        (1, t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开")),
-        (2, t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行")),
-        (3, t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置")),
-        (4, pin_label),
-        (5, bar_label),
-    ];
-    for (id, label) in menu {
-        if file || id == 1 || id == 4 || id == 5 {
-            AppendMenuW(m, MF_STRING, id, wide(label).as_ptr());
-        }
-    }
+    let on_bar = crate::PINS.with_borrow(|p| p.iter().position(|x| if file { x.target == bar_target && x.args.eq_ignore_ascii_case(&bar_args) } else { x.args.eq_ignore_ascii_case(&path) }));
+    let in_folder = crate::start_menu::folder_of(&path);
+    let pinned = start_pinned(&path);
     let folders = crate::start_menu::folders();
-    let move_sub = CreatePopupMenu();
-    for (k, f) in folders.iter().enumerate() {
-        AppendMenuW(move_sub, MF_STRING, 100 + k, wide(&f.name).as_ptr());
-    }
-    AppendMenuW(move_sub, MF_SEPARATOR, 0, null());
-    AppendMenuW(move_sub, MF_STRING, 198, wide(t!("Новая папка…", "New folder…", ja: "新しいフォルダー…", pt: "Nova pasta…", zh: "新建文件夹…")).as_ptr());
-    if crate::start_menu::folder_of(&path).is_some() {
-        AppendMenuW(move_sub, MF_STRING, 199, wide(t!("Без папки", "No folder", ja: "フォルダーなし", pt: "Sem pasta", zh: "无文件夹")).as_ptr());
-    }
-    AppendMenuW(m, MF_POPUP, move_sub as usize, wide(t!("Переместить в папку", "Move to folder", ja: "フォルダーへ移動", pt: "Mover para pasta", zh: "移动到文件夹")).as_ptr());
+    let cat_cur = crate::start_menu::category_prefs().overrides.get(&path).cloned();
+    let mut items: Vec<SCtxItem> = Vec::new();
+    let mut acts: Vec<Option<Box<dyn FnOnce()>>> = Vec::new();
 
-    let cat_sub = CreatePopupMenu();
-    for (k, cat) in crate::categories::ALL.iter().enumerate() {
-        AppendMenuW(cat_sub, MF_STRING, 200 + k, wide(cat.title()).as_ptr());
+    items.push(SCtxItem { label: t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开").to_string(), on: false, danger: false, sep: false });
+    let li = i;
+    acts.push(Some(Box::new(move || unsafe { let _ = launch(li); })));
+
+    if file {
+        items.push(SCtxItem { label: t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行").to_string(), on: false, danger: false, sep: false });
+        let l2 = lnk.clone();
+        acts.push(Some(Box::new(move || unsafe { ShellExecuteW(null_mut(), wide("runas").as_ptr(), l2.as_ptr(), null(), null(), SW_SHOWNORMAL); })));
+        items.push(SCtxItem { label: t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置").to_string(), on: false, danger: false, sep: false });
+        let l3 = lnk.clone();
+        acts.push(Some(Box::new(move || { let p = String::from_utf16_lossy(&l3[..l3.len().saturating_sub(1)]); winrust_common::reveal(&p); })));
     }
-    AppendMenuW(cat_sub, MF_SEPARATOR, 0, null());
-    AppendMenuW(cat_sub, MF_STRING, 299, wide(t!("Авто", "Auto", ja: "自動", pt: "Automático", zh: "自动")).as_ptr());
-    AppendMenuW(m, MF_POPUP, cat_sub as usize, wide(t!("Категория", "Category", ja: "カテゴリ", pt: "Categoria", zh: "分类")).as_ptr());
-    let mut pt = POINT { x, y };
-    ClientToScreen(hw, &mut pt);
-    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
-    DestroyMenu(m);
-    match cmd {
-        1 => _ = launch(i),
-        2 => {
-            ShellExecuteW(null_mut(), wide("runas").as_ptr(), lnk.as_ptr(), null(), null(), SW_SHOWNORMAL);
-        }
-        3 => {
-            let p = String::from_utf16_lossy(&lnk[..lnk.len().saturating_sub(1)]);
-            winrust_common::reveal(&p);
-        }
-        4 => {
-            start_toggle(&path);
-            return; // stay open, the list just changed
-        }
-        5 => {
-            if let Some(i) = on_bar {
-                crate::unpin(i);
-            } else {
-                crate::pin_exe(&path, "");
-            }
-            crate::refresh_buttons();
-            crate::invalidate_bar();
-            return; // stay open: the new button is right there on the bar
-        }
-        100..=197 => {
-            if let Some(f) = folders.get((cmd - 100) as usize) {
-                if crate::start_menu::move_to_folder(&path, &f.id) {
-                    pinned_load();
-                    InvalidateRect(hw, null(), 0);
-                }
-            }
-            return;
-        }
-        198 => {
-            let id = crate::start_menu::create_folder("Папка");
-            if crate::start_menu::move_to_folder(&path, &id) {
-                pinned_load();
-                InvalidateRect(hw, null(), 0);
-            }
-            return;
-        }
-        199 => {
-            crate::start_menu::remove_from_folder(&path);
-            pinned_load();
-            InvalidateRect(hw, null(), 0);
-            return;
-        }
-        200..=298 => {
-            if let Some(cat) = crate::categories::ALL.get((cmd - 200) as usize) {
-                crate::start_menu::set_category(&path, Some(cat.slug()));
-                cat_prefs_reload();
-                InvalidateRect(hw, null(), 0);
-            }
-            return;
-        }
-        299 => {
-            crate::start_menu::set_category(&path, None);
-            cat_prefs_reload();
-            InvalidateRect(hw, null(), 0);
-            return;
-        }
-        _ => return,
+
+    items.push(SCtxItem { label: String::new(), on: false, danger: false, sep: true });
+    acts.push(None);
+
+    items.push(SCtxItem { label: if pinned { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单") }.to_string(), on: false, danger: pinned, sep: false });
+    let pp = path.clone();
+    acts.push(Some(Box::new(move || { start_toggle(&pp); pinned_load(); })));
+
+    items.push(SCtxItem { label: if on_bar.is_some() { t!("Открепить от панели задач", "Unpin from the taskbar", ja: "タスクバーから固定を外す", pt: "Desafixar da barra de tarefas", zh: "从任务栏取消固定") } else { t!("Закрепить на панели задач", "Pin to the taskbar", ja: "タスクバーに固定する", pt: "Fixar na barra de tarefas", zh: "固定到任务栏") }.to_string(), on: false, danger: false, sep: false });
+    let pp2 = path.clone();
+    let ob = on_bar;
+    acts.push(Some(Box::new(move || unsafe { if let Some(k) = ob { crate::unpin(k); } else { crate::pin_exe(&pp2, ""); } crate::refresh_buttons(); crate::invalidate_bar(); })));
+
+    items.push(SCtxItem { label: String::new(), on: false, danger: false, sep: true });
+    acts.push(None);
+
+    for f in &folders {
+        items.push(SCtxItem { label: f.name.clone(), on: in_folder.as_deref() == Some(f.id.as_str()), danger: false, sep: false });
+        let pp3 = path.clone();
+        let fid = f.id.clone();
+        acts.push(Some(Box::new(move || { if crate::start_menu::move_to_folder(&pp3, &fid) { pinned_load(); } })));
     }
-    close();
+    items.push(SCtxItem { label: t!("Новая папка…", "New folder…", ja: "新しいフォルダー…", pt: "Nova pasta…", zh: "新建文件夹…").to_string(), on: false, danger: false, sep: false });
+    let pp4 = path.clone();
+    acts.push(Some(Box::new(move || { let id = crate::start_menu::create_folder("Папка"); if crate::start_menu::move_to_folder(&pp4, &id) { pinned_load(); } })));
+    if in_folder.is_some() {
+        items.push(SCtxItem { label: t!("Без папки", "No folder", ja: "フォルダーなし", pt: "Sem pasta", zh: "无文件夹").to_string(), on: false, danger: false, sep: false });
+        let pp5 = path.clone();
+        acts.push(Some(Box::new(move || { crate::start_menu::remove_from_folder(&pp5); pinned_load(); })));
+    }
+
+    items.push(SCtxItem { label: String::new(), on: false, danger: false, sep: true });
+    acts.push(None);
+
+    for cat in crate::categories::ALL.iter() {
+        items.push(SCtxItem { label: cat.title().to_string(), on: cat_cur.as_deref() == Some(cat.slug()), danger: false, sep: false });
+        let pp6 = path.clone();
+        let slug = cat.slug().to_string();
+        acts.push(Some(Box::new(move || { crate::start_menu::set_category(&pp6, Some(&slug)); cat_prefs_reload(); })));
+    }
+    items.push(SCtxItem { label: t!("Авто", "Auto", ja: "自動", pt: "Automático", zh: "自动").to_string(), on: cat_cur.is_none(), danger: false, sep: false });
+    let pp7 = path.clone();
+    acts.push(Some(Box::new(move || { crate::start_menu::set_category(&pp7, None); cat_prefs_reload(); })));
+
+    start_ctx(x, y, items, acts);
+    InvalidateRect(hw, null(), 0);
 }
 
 unsafe fn folder_menu(hw: HWND, j: usize, x: i32, y: i32) {
-    let Some((name, apps)) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())) else { return };
-    let m = CreatePopupMenu();
+    let Some((_name, apps)) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())) else { return };
+    let mut items: Vec<SCtxItem> = Vec::new();
+    let mut acts: Vec<Option<Box<dyn FnOnce()>>> = Vec::new();
     if apps.is_empty() {
-        AppendMenuW(m, MF_STRING | MF_GRAYED, 1, wide("(пусто)").as_ptr());
+        items.push(SCtxItem { label: t!("(пусто)", "(empty)", ja: "(なし)", pt: "(vazio)", zh: "(空)").to_string(), on: false, danger: false, sep: false });
+        acts.push(None);
     } else {
-        for (i, app) in apps.iter().enumerate() {
+        for app in &apps {
             let label = std::path::Path::new(app).file_stem().unwrap_or_default().to_string_lossy().to_string();
             let label = if label.is_empty() { app.clone() } else { label };
-            AppendMenuW(m, MF_STRING, 100 + i, wide(&label).as_ptr());
+            items.push(SCtxItem { label, on: false, danger: false, sep: false });
+            let ap = app.clone();
+            acts.push(Some(Box::new(move || unsafe { open(&wide(&ap)); })));
         }
     }
-    let mut pt = POINT { x, y };
-    ClientToScreen(hw, &mut pt);
-    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
-    DestroyMenu(m);
-    if cmd >= 100 {
-        if let Some(app) = apps.get((cmd - 100) as usize) {
-            open(&wide(app));
-        }
-    }
-    let _ = name;
+    start_ctx(x, y, items, acts);
+    InvalidateRect(hw, null(), 0);
 }
 
 unsafe fn sort_menu(hw: HWND, x: i32, y: i32) {
@@ -2822,8 +2774,9 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::SCtx(i) => {
             let act = SCTX.with_borrow_mut(|c| c.as_mut().and_then(|c| if i < c.acts.len() { c.acts[i].take() } else { None }));
             SCTX.set(None);
-            InvalidateRect(FH.get(), null(), 0);
             if let Some(a) = act { a(); }
+            let h = FH.get();
+            if !h.is_null() { InvalidateRect(h, null(), 0); }
         }
     }
 }

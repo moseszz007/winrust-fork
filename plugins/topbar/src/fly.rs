@@ -1460,7 +1460,7 @@ fn size(k: Kind) -> (i32, i32) {
                 (360, 270) // a machine with no Wi-Fi card: the cable's own details
             }
         }
-        Kind::Start => (640, START_H.get()),
+        Kind::Start => (700, START_H.get()),
         Kind::Menu => (MW, menu_rows().1),
         Kind::Audio => (360, 56 + 46 * crate::audio::devices().len() as i32),
         Kind::Mixer => {
@@ -1853,7 +1853,6 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v.extend(shortcuts.iter().enumerate().map(|(i, _)| {
                 (r(sx + 38 * i as i32, h - 52, sx + 38 * i as i32 + 34, h - 12), Act::Shortcut(i))
             }));
-            v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
             if QUERY.with_borrow(|q| q.is_empty()) && !CATS.get() {
                 let prefs = cat_prefs();
                 if prefs.quick_index {
@@ -3624,14 +3623,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
             if !q.is_empty() {
                 fill(dc, RECT { left: sc(32), top: sc(53), right: sc(w - 32), bottom: sc(55) }, accent, sc(1));
             }
-            if let Some((kr, ka)) = rects(k).into_iter().find(|(_, a)| *a == Act::Keyboard) {
-                g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
-                SelectObject(dc, f_glyph);
-                text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER); // keyboard
-                SelectObject(dc, f_txt);
-            }
             {
-                let cap = r(w - 142, 26, w - 64, 50);
+                let cap = r(w - 126, 26, w - 26, 50);
                 fill(dc, cap, mix(card, pal().text, 0.06), sc(7));
                 SelectObject(dc, f_small);
                 text(dc, "Ctrl+Space", cap, pal().dim, DT_CENTER | DT_VCENTER);

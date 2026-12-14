@@ -1142,6 +1142,30 @@ fn skip_headers(f: &[usize], mut i: usize, dir: isize) -> usize {
     i
 }
 
+pub fn dump_az() {
+    let dir = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join("WinRust");
+    if !dir.join("azdump.txt").is_file() {
+        return;
+    }
+    let f = filtered();
+    let apps = APPS.lock().unwrap();
+    let mut s = String::new();
+    for &ai in &f {
+        let Some(a) = apps.get(ai) else { continue };
+        let p = wstr(&a.1);
+        if let Some(h) = p.strip_prefix(HDR_PREFIX) {
+            s.push_str(&format!("HDR {h}\n"));
+        } else if p.starts_with(GROUP) {
+            s.push_str(&format!("GROUP {}\n", a.0));
+        } else if p.starts_with(CAT_PREFIX) {
+            s.push_str(&format!("CAT {}\n", a.0));
+        } else {
+            s.push_str(&format!("APP {}\n", a.0));
+        }
+    }
+    let _ = std::fs::write(dir.join("azdump.log"), s);
+}
+
 fn filtered() -> Vec<usize> {
     let q = QUERY.with_borrow(|q| q.to_lowercase());
     let mut apps = APPS.lock().unwrap();
@@ -1168,7 +1192,11 @@ fn filtered() -> Vec<usize> {
         }
         let paths: Vec<String> = apps.iter().map(|a| wstr(&a.1)).collect();
         let mut rows = grouped(&paths, v, &OPEN_GROUP.lock().unwrap());
-        sort_rows(&mut rows, &apps, pinned_n, cat_prefs().sort);
+        let sort = cat_prefs().sort;
+        sort_rows(&mut rows, &apps, pinned_n, sort);
+        if sort == StartSort::Usage {
+            return rows; // letter headers only make sense in alphabetical order
+        }
         return with_headers(&mut apps, &paths, rows, pinned_n);
     }
     // typed in the wrong layout: those matches come after the direct ones
@@ -2164,6 +2192,9 @@ pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
 
 pub fn toggle(k: Kind) {
     crate::hide_tray_fly();
+    if k == Kind::Start {
+        dump_az();
+    }
     // The panel counts as open only while its window is alive: Alt+F4 (or anything else destroying the window behind our
     // back) leaves the state saying "open", and then every Win press would only "close" a dead window and never open a new
     // one — the button looks dead until the bar restarts.

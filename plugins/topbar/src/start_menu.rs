@@ -197,9 +197,10 @@ pub struct Appearance {
     pub transparency: u8,
     pub accent: Option<String>,
     pub acrylic: bool,
+    pub height: u8,
 }
 impl Default for Appearance {
-    fn default() -> Self { Self { compact: false, transparency: 100, accent: None, acrylic: false } }
+    fn default() -> Self { Self { compact: false, transparency: 100, accent: None, acrylic: false, height: 100 } }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -451,6 +452,12 @@ pub fn set_start_acrylic(on: bool) {
     let _ = save(&cfg);
 }
 
+pub fn set_start_height(v: u8) {
+    let mut cfg = load();
+    cfg.appearance.height = v.clamp(55, 100);
+    let _ = save(&cfg);
+}
+
 pub fn set_start_accent(c: Option<u32>) {
     let mut cfg = load();
     cfg.appearance.accent = c.map(|v| format!("#{:02X}{:02X}{:02X}", v & 255, (v >> 8) & 255, (v >> 16) & 255));
@@ -683,6 +690,7 @@ fn normalize(cfg: &mut StartConfig) {
     cfg.recommended.max_items = cfg.recommended.max_items.clamp(1, 8);
     cfg.search.max_suggestions = cfg.search.max_suggestions.clamp(1, 16);
     cfg.appearance.transparency = cfg.appearance.transparency.clamp(15, 100);
+    cfg.appearance.height = cfg.appearance.height.clamp(55, 100);
 }
 
 #[cfg(test)]
@@ -789,7 +797,7 @@ mod tests {
     #[test]
     fn new_fields_round_trip() {
         let mut cfg = StartConfig::default();
-        cfg.appearance = Appearance { compact: true, transparency: 55, accent: Some("#112233".into()), acrylic: false };
+        cfg.appearance = Appearance { compact: true, transparency: 55, accent: Some("#112233".into()), acrylic: false, height: 90 };
         cfg.recommended.mode = RecommendedMode::Frequent;
         cfg.categories.expanded.insert("dev".into());
         cfg.search.aliases.insert(r"C:\x\code.exe".into(), vec!["vs".into(), "code".into()]);

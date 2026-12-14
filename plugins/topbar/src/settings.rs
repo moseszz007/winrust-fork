@@ -204,6 +204,11 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 crate::start_menu::set_start_acrylic(!crate::start_menu::appearance().acrylic);
                 crate::fly::start_appearance_changed();
             }).hint(t!("виден при прозрачности ниже 100 %", "shows when opacity is below 100%", ja: "不透明度 100% 未満で表示", pt: "aparece com opacidade abaixo de 100%", zh: "不透明度低于 100% 时显示")));
+            let height_opts: Vec<_> = [100u8, 90, 80, 70, 60].into_iter().map(|v| (v, pct(v))).collect();
+            v.push(choice(t!("Высота меню «Пуск»", "Start menu height", ja: "スタート メニューの高さ", pt: "Altura do menu Iniciar", zh: "开始菜单高度"), &height_opts, sa.height, |v| {
+                crate::start_menu::set_start_height(v);
+                crate::fly::start_appearance_changed();
+            }));
             let start_opts: Vec<_> = [100u8, 85, 70, 55, 40].into_iter().map(|v| (v, pct(v))).collect();
             v.push(choice(t!("Прозрачность меню «Пуск»", "Start menu opacity", ja: "スタート メニューの不透明度", pt: "Opacidade do menu Iniciar", zh: "开始菜单不透明度"), &start_opts, sa.transparency, |v| {
                 crate::start_menu::set_start_transparency(v);

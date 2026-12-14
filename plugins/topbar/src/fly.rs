@@ -1849,7 +1849,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.push((pills[1], Act::StartView(1)));
                 v.push((pills[2], Act::StartView(2)));
                 if !CATS.get() && !FOLDERS_VIEW.get() {
-                    v.push((r(w - 226, ly - 24, w - 202, ly - 2), Act::SortMenu));
+                    v.push((r(w - 304, ly - 24, w - 280, ly - 2), Act::SortMenu));
                 }
             }
             let pw = powers();
@@ -2250,7 +2250,9 @@ pub fn toggle(k: Kind) {
         if k == Kind::Start {
             // the panel fills the screen's height less the bar, so a 720 px Start still fits a 768 px display
             let room = GetSystemMetrics(SM_CYSCREEN) - sc(56);
-            START_H.set(((room as f32 / SCALE.get()) as i32).clamp(420, 720));
+            let base = ((room as f32 / SCALE.get()) as i32).clamp(420, 720);
+            let hpct = crate::start_menu::appearance().height.clamp(55, 100) as i32;
+            START_H.set((base * hpct / 100).clamp(360, 720));
             recent::refresh(); // show what was opened since the last time
         }
         let (w, h) = (sc(size(k).0), sc(size(k).1));
@@ -3617,7 +3619,6 @@ unsafe fn paint(hw: HWND, k: Kind) {
         Kind::Start => {
             let accent = crate::start_ui::accent(&appearance_cfg());
             fill_gradient(dc, inset(cr, 1), mix(pal().bg, pal().text, 0.035), mix(pal().bg, 0u32, 0.06), sc(20));
-            fill(dc, r(20, 1, w - 20, 2), mix(pal().bg, pal().text, 0.13), 0);
             let bg_top = mix(pal().bg, pal().text, 0.035);
             let bg_bot = mix(pal().bg, 0u32, 0.06);
             let bg_at = |y: i32| {
@@ -3644,9 +3645,6 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let cx = (sc(64) + tr.right).min(sc(w - 146)) + sc(1);
             fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, accent, 0);
-            if !q.is_empty() {
-                fill(dc, RECT { left: sc(32), top: sc(53), right: sc(w - 32), bottom: sc(55) }, accent, sc(1));
-            }
             {
                 let cap = r(w - 130, 26, w - 26, 50);
                 SelectObject(dc, f_small);

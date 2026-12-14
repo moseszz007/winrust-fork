@@ -53,6 +53,7 @@ enum Act {
     StartView(u8), // Start's header switch: 0 = the A–Z list, 1 = categories
     RecMenu,
     SortMenu,
+    SCtx(usize), // an item of the Start in-window context menu
     Recent(usize), // a recent document in the Recommended block
     SysIcon(usize), // a system place in Start's footer
     Shortcut(usize),
@@ -401,6 +402,27 @@ thread_local! {
     static JUST: RefCell<(String, u64)> = const { RefCell::new((String::new(), 0)) }; // the app pinned last and when: its row pulses
     static GHOST: Cell<(HWND, u64, (i32, i32))> = const { Cell::new((null_mut(), 0, (0, 0))) }; // the closing flyout: window, start, position
 }
+
+#[derive(Clone)]
+struct SCtxItem {
+    label: String,
+    on: bool,
+    danger: bool,
+    sep: bool,
+}
+struct SCtx {
+    items: Vec<SCtxItem>,
+    acts: Vec<Option<Box<dyn FnOnce()>>>,
+    x: i32,
+    y: i32,
+}
+thread_local! {
+    static SCTX: RefCell<Option<SCtx>> = const { RefCell::new(None) };
+}
+const SCTX_W: i32 = 264; // logical width
+const SCTX_ROW: i32 = 36;
+const SCTX_PAD: i32 = 6;
+const SCTX_SEP: i32 = 9;
 
 /// January..December in the UI language; Japanese and Chinese name the month by its number (see `month_title`).
 fn month_name(m: i32) -> &'static str {
@@ -1625,6 +1647,36 @@ fn ctx_rects() -> Vec<(RECT, Act)> {
     })
 }
 
+fn sctx_height(items: &[SCtxItem]) -> i32 {
+    let mut h = sc(SCTX_PAD * 2);
+    for it in items { h += if it.sep { sc(SCTX_SEP) } else { sc(SCTX_ROW) }; }
+    h
+}
+
+fn start_ctx(x: i32, y: i32, items: Vec<SCtxItem>, acts: Vec<Option<Box<dyn FnOnce()>>>) {
+    let (pw, ph) = (sc(size(Kind::Start).0), sc(size(Kind::Start).1));
+    let mh = sctx_height(&items);
+    let mx = x.min(pw - sc(SCTX_W) - sc(8)).max(sc(8));
+    let my = y.min(ph - mh - sc(8)).max(sc(8));
+    SCTX.set(Some(SCtx { items, acts, x: mx, y: my }));
+}
+
+fn sctx_rects() -> Vec<(RECT, Act)> {
+    SCTX.with_borrow(|c| match c {
+        Some(ctx) => {
+            let mut out = Vec::new();
+            let mut cy = ctx.y + sc(SCTX_PAD);
+            for (i, it) in ctx.items.iter().enumerate() {
+                let rh = if it.sep { sc(SCTX_SEP) } else { sc(SCTX_ROW) };
+                out.push((RECT { left: ctx.x + sc(SCTX_PAD), top: cy, right: ctx.x + sc(SCTX_W - SCTX_PAD), bottom: cy + rh }, Act::SCtx(i)));
+                cy += rh;
+            }
+            out
+        }
+        None => Vec::new(),
+    })
+}
+
 fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
     RECT { left: sc(l), top: sc(t), right: sc(rr), bottom: sc(b) }
 }
@@ -1809,6 +1861,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     v.push((letter_cell(card, i, cols, cell), Act::Letter(c)));
                 }
             }
+            v.extend(sctx_rects());
             v
         }
     }
@@ -2084,6 +2137,7 @@ pub fn toggle(k: Kind) {
     unsafe {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
         CTX.set(None);
+        SCTX.set(None);
         QUERY.set(String::new());
         SELALL.set(false);
         SCROLL.set(0);
@@ -2456,54 +2510,37 @@ unsafe fn folder_menu(hw: HWND, j: usize, x: i32, y: i32) {
 
 unsafe fn sort_menu(hw: HWND, x: i32, y: i32) {
     let cur = cat_prefs().sort;
-    let items = [
-        (StartSort::Az, t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z")),
-        (StartSort::Za, t!("Я–А", "Z–A", ja: "Z–A", pt: "Z–A", zh: "Z–A")),
-        (StartSort::Usage, t!("По частоте", "By frequency", ja: "使用頻度順", pt: "Por frequência", zh: "按使用频率")),
+    let items = vec![
+        SCtxItem { label: t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z").into(), on: cur == StartSort::Az, danger: false, sep: false },
+        SCtxItem { label: t!("Я–А", "Z–A", ja: "Z–A", pt: "Z–A", zh: "Z–A").into(), on: cur == StartSort::Za, danger: false, sep: false },
+        SCtxItem { label: t!("По частоте", "By frequency", ja: "使用頻度順", pt: "Por frequência", zh: "按使用频率").into(), on: cur == StartSort::Usage, danger: false, sep: false },
     ];
-    let m = CreatePopupMenu();
-    for (i, (s, label)) in items.iter().enumerate() {
-        let flags = MF_STRING | if *s == cur { MF_CHECKED } else { 0 };
-        AppendMenuW(m, flags, 100 + i, wide(label).as_ptr());
-    }
-    let mut pt = POINT { x, y };
-    ClientToScreen(hw, &mut pt);
-    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
-    DestroyMenu(m);
-    if cmd < 100 { return; }
-    let Some(&(s, _)) = items.get((cmd - 100) as usize) else { return };
-    crate::start_menu::set_sort(s);
-    cat_prefs_reload();
-    SCROLL.set(0);
-    SEL.set(usize::MAX);
+    let acts: Vec<Option<Box<dyn FnOnce()>>> = vec![
+        Some(Box::new(|| { crate::start_menu::set_sort(StartSort::Az); cat_prefs_reload(); SCROLL.set(0); SEL.set(usize::MAX); })),
+        Some(Box::new(|| { crate::start_menu::set_sort(StartSort::Za); cat_prefs_reload(); SCROLL.set(0); SEL.set(usize::MAX); })),
+        Some(Box::new(|| { crate::start_menu::set_sort(StartSort::Usage); cat_prefs_reload(); SCROLL.set(0); SEL.set(usize::MAX); })),
+    ];
+    start_ctx(x, y, items, acts);
     InvalidateRect(hw, null(), 0);
 }
 
 unsafe fn rec_menu(hw: HWND, x: i32, y: i32) {
     let cur = crate::start_menu::recommended_prefs().mode;
-    let items = [
-        (RecommendedMode::Auto, t!("Авто", "Auto", ja: "自動", pt: "Automático", zh: "自动")),
-        (RecommendedMode::Recent, t!("Недавние", "Recent", ja: "最近", pt: "Recentes", zh: "最近")),
-        (RecommendedMode::Frequent, t!("Частые", "Frequent", ja: "よく使う", pt: "Frequentes", zh: "常用")),
+    let items = vec![
+        SCtxItem { label: t!("Авто", "Auto", ja: "自動", pt: "Automático", zh: "自动").into(), on: cur == RecommendedMode::Auto, danger: false, sep: false },
+        SCtxItem { label: t!("Недавние", "Recent", ja: "最近", pt: "Recentes", zh: "最近").into(), on: cur == RecommendedMode::Recent, danger: false, sep: false },
+        SCtxItem { label: t!("Частые", "Frequent", ja: "よく使う", pt: "Frequentes", zh: "常用").into(), on: cur == RecommendedMode::Frequent, danger: false, sep: false },
+        SCtxItem { label: "".into(), on: false, danger: false, sep: true },
+        SCtxItem { label: t!("Скрыть блок", "Hide section", ja: "セクションを隠す", pt: "Ocultar seção", zh: "隐藏此部分").into(), on: cur == RecommendedMode::Off, danger: true, sep: false },
     ];
-    let m = CreatePopupMenu();
-    for (i, (mode, label)) in items.iter().enumerate() {
-        let flags = MF_STRING | if *mode == cur { MF_CHECKED } else { 0 };
-        AppendMenuW(m, flags, 100 + i, wide(label).as_ptr());
-    }
-    AppendMenuW(m, MF_SEPARATOR, 0, null());
-    AppendMenuW(m, MF_STRING, 200, wide(t!("Скрыть блок", "Hide section", ja: "セクションを隠す", pt: "Ocultar seção", zh: "隐藏此部分")).as_ptr());
-    let mut pt = POINT { x, y };
-    ClientToScreen(hw, &mut pt);
-    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
-    DestroyMenu(m);
-    let mode = match cmd {
-        100..=102 => items[(cmd - 100) as usize].0,
-        200 => RecommendedMode::Off,
-        _ => return,
-    };
-    crate::start_menu::set_recommended_mode(mode);
-    recent::refresh();
+    let acts: Vec<Option<Box<dyn FnOnce()>>> = vec![
+        Some(Box::new(|| { crate::start_menu::set_recommended_mode(RecommendedMode::Auto); crate::recent::refresh(); })),
+        Some(Box::new(|| { crate::start_menu::set_recommended_mode(RecommendedMode::Recent); crate::recent::refresh(); })),
+        Some(Box::new(|| { crate::start_menu::set_recommended_mode(RecommendedMode::Frequent); crate::recent::refresh(); })),
+        None,
+        Some(Box::new(|| { crate::start_menu::set_recommended_mode(RecommendedMode::Off); crate::recent::refresh(); })),
+    ];
+    start_ctx(x, y, items, acts);
     InvalidateRect(hw, null(), 0);
 }
 
@@ -2781,6 +2818,12 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::LetterClose => {
             LETTER_GRID.set(false);
             InvalidateRect(FH.get(), null(), 0);
+        }
+        Act::SCtx(i) => {
+            let act = SCTX.with_borrow_mut(|c| c.as_mut().and_then(|c| if i < c.acts.len() { c.acts[i].take() } else { None }));
+            SCTX.set(None);
+            InvalidateRect(FH.get(), null(), 0);
+            if let Some(a) = act { a(); }
         }
     }
 }
@@ -3923,6 +3966,34 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
                 SelectObject(dc, f_txt);
             }
+            let sctx = SCTX.with_borrow(|c| c.as_ref().map(|c| (c.x, c.y, c.items.iter().map(|it| (it.label.clone(), it.on, it.danger, it.sep)).collect::<Vec<_>>())));
+            if let Some((x0, y0, items)) = sctx {
+                let mut mh = sc(SCTX_PAD * 2);
+                for (_, _, _, sep) in &items { mh += if *sep { sc(SCTX_SEP) } else { sc(SCTX_ROW) }; }
+                let card = RECT { left: x0, top: y0, right: x0 + sc(SCTX_W), bottom: y0 + mh };
+                fill(dc, card, pal().line, sc(14));
+                fill(dc, inset(card, sc(1)), mix(pal().bg, pal().text, 0.05), sc(13));
+                let mut cy = y0 + sc(SCTX_PAD);
+                for (i, (label, on, danger, sep)) in items.iter().enumerate() {
+                    let rh = if *sep { sc(SCTX_SEP) } else { sc(SCTX_ROW) };
+                    let rc = RECT { left: x0 + sc(SCTX_PAD), top: cy, right: x0 + sc(SCTX_W - SCTX_PAD), bottom: cy + rh };
+                    if *sep {
+                        fill(dc, RECT { left: rc.left + sc(6), top: rc.top + sc(4), right: rc.right - sc(6), bottom: rc.top + sc(4) + 1 }, pal().line, 0);
+                    } else {
+                        g(Act::SCtx(i), rc, mix(pal().bg, pal().text, 0.05), pal().hover, sc(8));
+                        SelectObject(dc, f_txt);
+                        let col = if *danger { BAD } else if *on { accent } else { pal().text };
+                        text(dc, label, RECT { left: rc.left + sc(10), right: rc.right - sc(24), ..rc }, col, DT_LEFT);
+                        if *on {
+                            let (dcx, dd) = (rc.right - sc(10), sc(4));
+                            let mid = (rc.top + rc.bottom) / 2;
+                            fill(dc, RECT { left: dcx - 2 * dd, top: mid - dd, right: dcx, bottom: mid + dd }, accent, 2 * dd);
+                        }
+                    }
+                    cy += rh;
+                }
+                SelectObject(dc, f_txt);
+            }
         }
     }
 
@@ -4033,7 +4104,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_LBUTTONDOWN => {
             KNAV.set(false);
             let hit = act_at(k, x, y);
-            if CTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::Ctx(_)))) {
+            if SCTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::SCtx(_)))) {
+                SCTX.set(None);
+                InvalidateRect(hw, null(), 0);
+            } else if CTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::Ctx(_)))) {
                 CTX.set(None); // a click beside the open menu only closes it
             } else if let Some((rc, a)) = hit {
                 // a tile acts when the button comes up: until then it may be a drag

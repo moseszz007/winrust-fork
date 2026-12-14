@@ -210,9 +210,8 @@ unsafe fn recent_icon(path: &str, px: i32) -> HICON {
 fn start_layout(f: &[usize], w: i32, h: i32) -> StartLayout {
     let typed = !QUERY.with_borrow(|q| q.is_empty());
     let m = crate::start_ui::metrics(&appearance_cfg());
-    let fv = FOLDERS_VIEW.get();
-    let pins = if typed || fv { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(18) };
-    let folders = if typed { 0 } else if fv { FOLDERS.lock().unwrap().len().min(18) } else { 0 };
+    let pins = if typed { 0 } else { PINNED.lock().unwrap().len().min(f.len()).min(18) };
+    let folders = if typed { 0 } else { FOLDERS.lock().unwrap().len().min(18usize.saturating_sub(pins)) };
     let slots = pins + folders;
     let grid_rows = (slots as i32 + START_COLS - 1) / START_COLS;
     let grid_h = grid_rows * m.tile_h + (grid_rows - 1).max(0) * m.grid_gap;
@@ -730,27 +729,16 @@ fn localized_app(name: &str) -> &str {
 }
 
 /// The list with nothing typed: `first` (the pinned apps), then loose apps and folders A to Z; the open folder's apps under it.
-fn grouped(paths: &[String], first: Vec<usize>, open: &str) -> Vec<usize> {
+fn grouped(paths: &[String], first: Vec<usize>, _open: &str) -> Vec<usize> {
     let has_row = |g: &str| paths.iter().any(|p| p.strip_prefix(GROUP) == Some(g));
     let mut v = first;
     let pinned = v.len();
-    // apps first, in alphabetical order; folders are a section of their own at the end instead of being mixed into the list
+    // apps only (alphabetical); the Start-menu program folders are a separate view, not rows here
     for i in 0..paths.len() {
         if v[..pinned].contains(&i) || paths[i].starts_with(GROUP) || paths[i].starts_with(CAT_PREFIX) || paths[i].starts_with(CALC_PREFIX) || paths[i].starts_with(CMD_PREFIX) || group_of(&paths[i]).is_some_and(has_row) {
             continue;
         }
         v.push(i);
-    }
-    for i in 0..paths.len() {
-        let Some(g) = paths[i].strip_prefix(GROUP) else { continue };
-        if v.contains(&i) {
-            continue;
-        }
-        v.push(i);
-        if g == open {
-            let own: Vec<usize> = (0..paths.len()).filter(|&k| group_of(&paths[k]) == Some(g) && !v.contains(&k)).collect();
-            v.extend(own);
-        }
     }
     v
 }
@@ -1148,9 +1136,6 @@ fn skip_headers(f: &[usize], mut i: usize, dir: isize) -> usize {
 
 
 fn filtered() -> Vec<usize> {
-    if QUERY.with_borrow(|q| q.is_empty()) && FOLDERS_VIEW.get() {
-        return Vec::new(); // the folders view shows the folder grid, not an app list
-    }
     let q = QUERY.with_borrow(|q| q.to_lowercase());
     let mut apps = APPS.lock().unwrap();
     if q.is_empty() {
@@ -1175,6 +1160,23 @@ fn filtered() -> Vec<usize> {
             return categories_list(&apps, v);
         }
         let paths: Vec<String> = apps.iter().map(|a| wstr(&a.1)).collect();
+        if FOLDERS_VIEW.get() {
+            // Start-menu program folders (groups), pinned apps first so the pinned grid still maps f[0..pins]
+            let open = OPEN_GROUP.lock().unwrap().clone();
+            let mut rows = v;
+            for i in 0..paths.len() {
+                let Some(g) = paths[i].strip_prefix(GROUP) else { continue };
+                if rows.contains(&i) {
+                    continue;
+                }
+                rows.push(i);
+                if g == open {
+                    let own: Vec<usize> = (0..paths.len()).filter(|&k| group_of(&paths[k]) == Some(g) && !rows.contains(&k)).collect();
+                    rows.extend(own);
+                }
+            }
+            return rows;
+        }
         let mut rows = grouped(&paths, v, &OPEN_GROUP.lock().unwrap());
         let sort = cat_prefs().sort;
         sort_rows(&mut rows, &apps, pinned_n, sort);
@@ -3657,8 +3659,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             if q_empty {
                 SelectObject(dc, f_semi);
                 if slots > 0 {
-                    let hdr = if FOLDERS_VIEW.get() { t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹") } else { t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定") };
-                    text(dc, hdr, r(24, 58, w - 24, 82), pal().text, DT_LEFT);
+                    text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 58, w - 24, 82), pal().text, DT_LEFT);
                 }
                 if rec_show {
                     text(dc, t!("Рекомендуем", "Recommended", ja: "おすすめ", pt: "Recomendados", zh: "推荐"), r(24, rec_y, w - 24, rec_y + 22), pal().text, DT_LEFT);
@@ -3674,9 +3675,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         SelectObject(dc, f_txt);
                     }
                 }
-                if !FOLDERS_VIEW.get() {
-                    text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
-                }
+                let list_hdr = if FOLDERS_VIEW.get() { t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹") } else { t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用") };
+                text(dc, list_hdr, r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
                 // the view switch: A–Z list, categories, folders
                 let pills = view_pills(w, ly);
                 fill(dc, r(pills[0].left - 3, pills[0].top - 3, pills[2].right + 3, pills[2].bottom + 3), mix(card, pal().text, 0.05), sc(11));
@@ -3701,7 +3701,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
             }
             let in_cats = q_empty && CATS.get();
-            if f.is_empty() && !FOLDERS_VIEW.get() {
+            if f.is_empty() {
                 if q.is_empty() {
                     text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有"), r(24, ly, w - 24, ly + 30), pal().text, DT_LEFT);
                     text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加"), r(24, ly + 30, w - 24, ly + 58), pal().dim, DT_LEFT);
@@ -4517,9 +4517,10 @@ mod group_tests {
         assert_eq!(super::group_of(&p(r"Git\Git Bash.lnk")), Some("Git"));
         assert_eq!(super::group_of(&p("Paint.lnk")), None);
         let paths = vec!["group:Git".to_string(), p(r"Git\Git Bash.lnk"), p(r"Git\Git GUI.lnk"), p("Paint.lnk"), p(r"Solo\Solo.lnk")];
-        assert_eq!(super::grouped(&paths, vec![], ""), [3, 4, 0]); // apps first, folders are a section at the end
-        assert_eq!(super::grouped(&paths, vec![], "Git"), [3, 4, 0, 1, 2]); // an opened folder lists its apps under it
-        assert_eq!(super::grouped(&paths, vec![3], ""), [3, 4, 0]); // the pin stays first
+        // program-group rows are shown in the Folders view, not mixed into the A–Z list
+        assert_eq!(super::grouped(&paths, vec![], ""), [3, 4]);
+        assert_eq!(super::grouped(&paths, vec![], "Git"), [3, 4]);
+        assert_eq!(super::grouped(&paths, vec![3], ""), [3, 4]); // the pin stays first
     }
 }
 

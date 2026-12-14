@@ -3655,18 +3655,18 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用"), r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
                 // the view switch, right in the header: the A–Z list or the categories
                 let (list, cats) = view_pills(w, ly);
-                fill(dc, r(list.left - 3, list.top - 3, cats.right + 3, cats.bottom + 3), mix(card, pal().text, 0.06), sc(12));
+                // a soft neutral track; the active view is a raised neutral pill (no accent fill or underline)
+                fill(dc, r(list.left - 3, list.top - 3, cats.right + 3, cats.bottom + 3), mix(card, pal().text, 0.05), sc(11));
                 let labels = [t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z"), t!("Категории", "Categories", ja: "カテゴリ", pt: "Categorias", zh: "分类")];
                 for (i, rr) in [list, cats].into_iter().enumerate() {
                     let active = (i == 1) == CATS.get();
                     if active {
-                        fill(dc, rr, mix(card, accent, 0.18), sc(9));
-                        fill(dc, RECT { left: rr.left + sc(10), top: rr.bottom - sc(2), right: rr.right - sc(10), bottom: rr.bottom }, accent, sc(2));
+                        fill(dc, rr, mix(card, pal().text, 0.16), sc(9));
                     } else {
-                        g(Act::StartView(i as u8), rr, card, pal().hover, sc(9));
+                        g(Act::StartView(i as u8), rr, mix(card, pal().text, 0.05), mix(card, pal().text, 0.11), sc(9));
                     }
                     SelectObject(dc, f_small);
-                    text(dc, labels[i], rr, if active { accent } else { pal().dim }, DT_CENTER);
+                    text(dc, labels[i], rr, if active { pal().text } else { pal().dim }, DT_CENTER);
                 }
                 SelectObject(dc, f_txt);
                 if !CATS.get() {

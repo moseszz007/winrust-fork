@@ -3599,6 +3599,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
         Kind::Start => {
             let accent = crate::start_ui::accent(&appearance_cfg());
             fill(dc, r(20, 1, w - 20, 2), mix(pal().bg, pal().text, 0.13), 0);
+            if QUERY.with_borrow(|q| !q.is_empty()) {
+                fill(dc, r(18, 18, w - 18, 58), accent, sc(38));
+            }
             surface(dc, r(20, 20, w - 20, 56), card, sc(36));
             SelectObject(dc, f_glyph);
             text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
@@ -3864,25 +3867,35 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     Act::Folder(j) => {
                         let (name, apps) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())).unwrap_or_default();
                         g(*a, *rc, pal().bg, pal().hover, sc(8));
-                        let sz = sc(30);
-                        let ix = rc.left + (rc.right - rc.left - sz) / 2;
-                        let first = apps.first().cloned().unwrap_or_default();
-                        let ic = if first.is_empty() { null_mut() } else { start_icon(&wide(&first), sz) };
-                        if !ic.is_null() {
-                            DrawIconEx(dc, ix, rc.top + sc(8), ic, sz, sz, 0, null_mut(), DI_NORMAL);
-                        } else {
+                        let n = apps.len();
+                        let area = sc(36);
+                        let ax = rc.left + (rc.right - rc.left - area) / 2;
+                        let ay = rc.top + sc(7);
+                        if n == 0 {
                             SelectObject(dc, f_glyph);
-                            text(dc, "\u{E8B7}", RECT { left: ix, top: rc.top + sc(8), right: ix + sz, bottom: rc.top + sc(8) + sz }, pal().accent, DT_CENTER);
+                            text(dc, "\u{E8B7}", RECT { left: ax, top: ay, right: ax + area, bottom: ay + area }, pal().accent, DT_CENTER);
                             SelectObject(dc, f_txt);
+                        } else {
+                            let cell = area / 2;
+                            let isz = sc(15);
+                            for k in 0..n.min(4) {
+                                let (cx, cy) = (ax + (k as i32 % 2) * cell, ay + (k as i32 / 2) * cell);
+                                let ic = start_icon(&wide(&apps[k]), isz);
+                                if !ic.is_null() {
+                                    DrawIconEx(dc, cx + (cell - isz) / 2, cy + (cell - isz) / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                                }
+                            }
                         }
                         let label = if name.is_empty() { t!("Папка", "Folder", ja: "フォルダー", pt: "Pasta", zh: "文件夹").to_string() } else { name };
                         SelectObject(dc, f_txt);
                         text_wrap(dc, &label, RECT { left: rc.left + sc(4), top: rc.bottom - sc(26), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
-                        let cnt = apps.len().to_string();
-                        let badge = RECT { left: rc.right - sc(30), top: rc.top + sc(4), right: rc.right - sc(6), bottom: rc.top + sc(20) };
-                        fill(dc, badge, mix(card, accent, 0.22), sc(8));
-                        SelectObject(dc, f_small);
-                        text(dc, &cnt, badge, accent, DT_CENTER);
+                        if n > 4 {
+                            let extra = format!("+{}", n - 4);
+                            let badge = RECT { left: rc.right - sc(30), top: rc.top + sc(4), right: rc.right - sc(6), bottom: rc.top + sc(20) };
+                            fill(dc, badge, mix(card, accent, 0.22), sc(8));
+                            SelectObject(dc, f_small);
+                            text(dc, &extra, badge, accent, DT_CENTER);
+                        }
                         SelectObject(dc, f_txt);
                     }
                     Act::Recent(i) => {

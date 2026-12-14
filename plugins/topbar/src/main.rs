@@ -61,7 +61,7 @@ use windows_sys::Win32::{
         Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute},
         Gdi::*,
         GdiPlus::{
-            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreateLineBrushI, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
+            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreateLineBrushI, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipFillRectangleI, GdipSetPixelOffsetMode,
             GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpLineGradient, GpPath, GpSolidFill, PixelOffsetModeHalf, Point, SmoothingModeAntiAlias, WrapModeTileFlipXY,
             GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipFillEllipse, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, UnitPixel,
                     },
@@ -3161,6 +3161,25 @@ unsafe fn fill_gradient(dc: HDC, r: RECT, top: u32, bottom: u32, rad: i32) {
     GdipFillPath(g, br as *mut GpBrush, path);
     GdipDeleteBrush(br as *mut GpBrush);
     GdipDeletePath(path);
+    GdipDeleteGraphics(g);
+}
+
+/// Vertical alpha gradient of colour `c` (COLORREF) from alpha `a_top` (at r.top) to `a_bottom` (at r.bottom), 0..255.
+/// Used to fade list content into the panel background at the edges.
+unsafe fn fade_v(dc: HDC, r: RECT, c: u32, a_top: u32, a_bottom: u32) {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    let argb = |a: u32| (a.min(255) << 24) | ((c & 255) << 16) | (c & 0xFF00) | (c >> 16 & 255);
+    let mut br: *mut GpLineGradient = null_mut();
+    GdipCreateLineBrushI(&Point { X: r.left, Y: r.top }, &Point { X: r.left, Y: r.bottom }, argb(a_top), argb(a_bottom), WrapModeTileFlipXY, &mut br);
+    GdipFillRectangleI(g, br as *mut GpBrush, r.left, r.top, w, h);
+    GdipDeleteBrush(br as *mut GpBrush);
     GdipDeleteGraphics(g);
 }
 

@@ -3670,7 +3670,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
             }
             let f = filtered();
-            let StartLayout { pins, slots, rec_y, rec_rows, rec_show, list_y: ly, rows: _rows, .. } = start_layout(&f, w, h);
+            let StartLayout { pins, slots, rec_y, rec_rows, rec_show, list_y: ly, rows, .. } = start_layout(&f, w, h);
             let q_empty = q.is_empty();
             if q_empty {
                 SelectObject(dc, f_semi);
@@ -3987,6 +3987,18 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
             }
             drop(apps);
+            {
+                let mt = crate::start_ui::metrics(&appearance_cfg());
+                let s = SCROLL.get();
+                let ly_p = sc(ly);
+                let lb_p = sc(ly + rows * mt.list_row_h);
+                if s > 0 {
+                    fade_v(dc, RECT { left: sc(12), top: ly_p, right: sc(w - 12), bottom: ly_p + sc(26) }, bg_at(ly_p), 255, 0);
+                }
+                if pins + s + (rows as usize) < f.len() {
+                    fade_v(dc, RECT { left: sc(12), top: lb_p - sc(26), right: sc(w - 12), bottom: lb_p }, bg_at(lb_p), 0, 255);
+                }
+            }
             let shortcuts = shortcut_list();
             for (i, s) in shortcuts.iter().enumerate() {
                 let rc = r(shortcut_x(w) + 38 * i as i32, h - 52, shortcut_x(w) + 38 * i as i32 + 34, h - 12);

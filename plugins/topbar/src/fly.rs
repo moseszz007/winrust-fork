@@ -3600,6 +3600,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let accent = crate::start_ui::accent(&appearance_cfg());
             fill_gradient(dc, inset(cr, 1), mix(pal().bg, pal().text, 0.035), mix(pal().bg, 0u32, 0.06), sc(20));
             fill(dc, r(20, 1, w - 20, 2), mix(pal().bg, pal().text, 0.13), 0);
+            let bg_top = mix(pal().bg, pal().text, 0.035);
+            let bg_bot = mix(pal().bg, 0u32, 0.06);
+            let bg_at = |y: i32| {
+                let fr = ((y - cr.top) as f32 / (cr.bottom - cr.top).max(1) as f32).clamp(0.0, 1.0);
+                mix(bg_top, bg_bot, fr)
+            };
             if QUERY.with_borrow(|q| !q.is_empty()) {
                 fill(dc, r(18, 18, w - 18, 58), accent, sc(38));
             }
@@ -3730,7 +3736,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             BUSY.set(BUSY.get() || pulse > 0.0);
                             fill(dc, *rc, mix(if row_sel { mix(pal().bg, pal().accent, 0.16) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
                         }
-                        g(*a, *rc, if row_sel { mix(pal().bg, pal().accent, 0.16) } else { pal().bg }, if row_sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
+                        let row_bg = if i < pins { bg_top } else { bg_at((rc.top + rc.bottom) / 2) };
+                        g(*a, *rc, if row_sel { mix(pal().bg, pal().accent, 0.16) } else { row_bg }, if row_sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
                         if row_sel {
                             let b = mix(pal().bg, pal().accent, 0.32);
                             fill(dc, RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + 1 }, b, 0);
@@ -3862,7 +3869,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     }
                     Act::Folder(j) => {
                         let (name, apps) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())).unwrap_or_default();
-                        g(*a, *rc, pal().bg, pal().hover, sc(8));
+                        g(*a, *rc, bg_at((rc.top + rc.bottom) / 2), pal().hover, sc(8));
                         let n = apps.len();
                         let area = sc(36);
                         let ax = rc.left + (rc.right - rc.left - area) / 2;
@@ -3897,7 +3904,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     Act::Recent(i) => {
                         let items = recent::list();
                         let Some(it) = items.get(i) else { continue };
-                        g(*a, *rc, pal().bg, pal().hover, sc(8));
+                        g(*a, *rc, bg_at((rc.top + rc.bottom) / 2), pal().hover, sc(8));
                         let ic = recent_icon(&it.path, sc(20));
                         if !ic.is_null() {
                             DrawIconEx(dc, rc.left + sc(6), (rc.top + rc.bottom - sc(20)) / 2, ic, sc(20), sc(20), 0, null_mut(), DI_NORMAL);
@@ -3916,18 +3923,18 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         SelectObject(dc, f_txt);
                     }
                     Act::SysIcon(i) => {
-                        g(*a, *rc, pal().bg, pal().hover, sc(8));
+                        g(*a, *rc, bg_at((rc.top + rc.bottom) / 2), pal().hover, sc(8));
                         SelectObject(dc, f_glyph);
                         text(dc, sysicons::glyph(i), *rc, pal().text, DT_CENTER | DT_VCENTER);
                     }
                     Act::SysPlus => {
-                        g(*a, *rc, pal().bg, pal().hover, sc(8));
+                        g(*a, *rc, bg_at((rc.top + rc.bottom) / 2), pal().hover, sc(8));
                         SelectObject(dc, f_glyph);
                         text(dc, "\u{E710}", *rc, pal().dim, DT_CENTER | DT_VCENTER);
                     }
                     Act::Power(p) => {
                         let armed = CONFIRM.get() == p as i32;
-                        glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
+                        glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, bg_at((rc.top + rc.bottom) / 2), if armed { BAD } else { pal().hover }, sc(8));
                         SelectObject(dc, f_glyph);
                         let glyph = match p {
                             PowerAction::Lock => "\u{E72E}",
@@ -3950,7 +3957,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let shortcuts = shortcut_list();
             for (i, s) in shortcuts.iter().enumerate() {
                 let rc = r(shortcut_x(w) + 38 * i as i32, h - 52, shortcut_x(w) + 38 * i as i32 + 34, h - 12);
-                g(Act::Shortcut(i), rc, pal().bg, pal().hover, sc(8));
+                g(Act::Shortcut(i), rc, bg_at((rc.top + rc.bottom) / 2), pal().hover, sc(8));
                 let mut ic = null_mut();
                 if let Some(path) = s.icon.as_deref() {
                     ic = item_icon(path, sc(18));

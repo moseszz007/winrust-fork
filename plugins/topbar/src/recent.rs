@@ -8,6 +8,7 @@ pub struct Item {
     pub name: String,
     pub path: String,
     pub kind: RecommendedKind,
+    pub frequent: bool,
 }
 
 thread_local! {
@@ -88,7 +89,7 @@ fn load() -> Vec<Item> {
             continue; // Office lock files and the like
         }
         seen.push(key);
-        out.push(Item { name, path: target, kind: RecommendedKind::File });
+        out.push(Item { name, path: target, kind: RecommendedKind::File, frequent: false });
         if out.len() == 8 {
             break;
         }
@@ -120,7 +121,7 @@ fn apply_prefs(recent: Vec<Item>, prefs: &RecommendedPrefs) -> Vec<Item> {
             continue;
         }
         let name = if p.label.is_empty() { p.target.clone() } else { p.label.clone() };
-        v.push(Item { name, path: p.target.clone(), kind: p.kind.clone() });
+        v.push(Item { name, path: p.target.clone(), kind: p.kind.clone(), frequent: false });
     }
     for it in recent {
         if !v.iter().any(|x| x.path.eq_ignore_ascii_case(&it.path)) {
@@ -160,7 +161,7 @@ fn most_used() -> Vec<Item> {
         if out.iter().any(|i| i.path.eq_ignore_ascii_case(&wstr(path))) || super::fly::start_pinned(&wstr(path)) {
             continue;
         }
-        out.push(Item { name: name.clone(), path: wstr(path), kind: RecommendedKind::App });
+        out.push(Item { name: name.clone(), path: wstr(path), kind: RecommendedKind::App, frequent: true });
     }
     out
 }
@@ -182,9 +183,9 @@ mod tests {
             ..Default::default()
         }];
         let recent = vec![
-            Item { name: "f1".into(), path: "f1.txt".into(), kind: RecommendedKind::File },
-            Item { name: "a".into(), path: "A.EXE".into(), kind: RecommendedKind::App },
-            Item { name: "b".into(), path: "b.exe".into(), kind: RecommendedKind::App },
+            Item { name: "f1".into(), path: "f1.txt".into(), kind: RecommendedKind::File, frequent: false },
+            Item { name: "a".into(), path: "A.EXE".into(), kind: RecommendedKind::App, frequent: false },
+            Item { name: "b".into(), path: "b.exe".into(), kind: RecommendedKind::App, frequent: false },
         ];
         let out = apply_prefs(recent, &prefs);
         assert_eq!(out.len(), 2);
@@ -197,6 +198,6 @@ mod tests {
         use crate::start_menu::RecommendedMode;
         let mut p = RecommendedPrefs::default();
         p.mode = RecommendedMode::Off;
-        assert!(apply_prefs(vec![Item { name:"a".into(), path:"a".into(), kind:RecommendedKind::App }], &p).is_empty());
+        assert!(apply_prefs(vec![Item { name:"a".into(), path:"a".into(), kind:RecommendedKind::App, frequent: false }], &p).is_empty());
     }
 }

@@ -3911,8 +3911,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         text(dc, &it.name, RECT { left: rc.left + sc(34), top: rc.top, right: rc.right - sc(8), bottom: rc.top + hh * 60 / 100 }, pal().text, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER);
                         SelectObject(dc, f_small);
                         let meta = match it.kind {
-                            crate::start_menu::RecommendedKind::App => t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用"),
-                            crate::start_menu::RecommendedKind::File => t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件"),
+                            crate::start_menu::RecommendedKind::File => t!("Недавно открыт", "Recently opened", ja: "最近開いた", pt: "Aberto recentemente", zh: "最近打开"),
+                            crate::start_menu::RecommendedKind::App => {
+                                if it.frequent { t!("Часто используется", "Frequently used", ja: "よく使う", pt: "Usado com frequência", zh: "经常使用") } else { t!("Недавно добавлено", "Recently added", ja: "最近追加", pt: "Adicionado recentemente", zh: "最近添加") }
+                            }
                         };
                         text(dc, meta, RECT { left: rc.left + sc(34), top: rc.top + hh * 55 / 100, right: rc.right - sc(8), bottom: rc.bottom }, pal().dim, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER);
                         SelectObject(dc, f_txt);

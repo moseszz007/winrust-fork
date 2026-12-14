@@ -3598,6 +3598,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
         }
         Kind::Start => {
             let accent = crate::start_ui::accent(&appearance_cfg());
+            fill(dc, r(20, 1, w - 20, 2), mix(pal().bg, pal().text, 0.13), 0);
             surface(dc, r(20, 20, w - 20, 56), card, sc(36));
             SelectObject(dc, f_glyph);
             text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
@@ -3666,7 +3667,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         g(Act::StartView(i as u8), rr, mix(card, pal().text, 0.05), mix(card, pal().text, 0.11), sc(9));
                     }
                     SelectObject(dc, f_small);
-                    text(dc, labels[i], rr, if active { pal().text } else { pal().dim }, DT_CENTER);
+                    text(dc, labels[i], rr, if active { accent } else { pal().dim }, DT_CENTER);
                 }
                 SelectObject(dc, f_txt);
                 if !CATS.get() {
@@ -3763,9 +3764,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         }
                         let path = wstr(&app.1);
                         if let Some(h) = path.strip_prefix(HDR_PREFIX) {
-                            fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.12), 0);
                             SelectObject(dc, f_label);
-                            text(dc, h, RECT { left: rc.left + sc(10), right: rc.left + sc(40), ..*rc }, mix(pal().text, pal().dim, 0.15), DT_LEFT);
+                            text(dc, h, RECT { left: sc(24), top: rc.top, right: sc(48), bottom: rc.bottom }, mix(pal().text, pal().dim, 0.3), DT_LEFT);
+                            fill(dc, RECT { left: sc(52), top: (rc.top + rc.bottom) / 2, right: sc(w - 20), bottom: (rc.top + rc.bottom) / 2 + 1 }, mix(pal().bg, pal().text, 0.09), 0);
                             SelectObject(dc, f_txt);
                             continue;
                         }
@@ -3877,8 +3878,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let label = if name.is_empty() { t!("Папка", "Folder", ja: "フォルダー", pt: "Pasta", zh: "文件夹").to_string() } else { name };
                         SelectObject(dc, f_txt);
                         text_wrap(dc, &label, RECT { left: rc.left + sc(4), top: rc.bottom - sc(26), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
+                        let cnt = apps.len().to_string();
+                        let badge = RECT { left: rc.right - sc(30), top: rc.top + sc(4), right: rc.right - sc(6), bottom: rc.top + sc(20) };
+                        fill(dc, badge, mix(card, accent, 0.22), sc(8));
                         SelectObject(dc, f_small);
-                        text(dc, &apps.len().to_string(), RECT { left: rc.right - sc(22), top: rc.top + sc(2), right: rc.right - sc(4), bottom: rc.top + sc(18) }, pal().dim, DT_RIGHT);
+                        text(dc, &cnt, badge, accent, DT_CENTER);
                         SelectObject(dc, f_txt);
                     }
                     Act::Recent(i) => {
@@ -3889,8 +3893,16 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         if !ic.is_null() {
                             DrawIconEx(dc, rc.left + sc(6), (rc.top + rc.bottom - sc(20)) / 2, ic, sc(20), sc(20), 0, null_mut(), DI_NORMAL);
                         }
+                        let hh = rc.bottom - rc.top;
                         SelectObject(dc, f_txt);
-                        text(dc, &it.name, RECT { left: rc.left + sc(34), top: rc.top, right: rc.right - sc(8), bottom: rc.bottom }, pal().text, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER);
+                        text(dc, &it.name, RECT { left: rc.left + sc(34), top: rc.top, right: rc.right - sc(8), bottom: rc.top + hh * 60 / 100 }, pal().text, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER);
+                        SelectObject(dc, f_small);
+                        let meta = match it.kind {
+                            crate::start_menu::RecommendedKind::App => t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用"),
+                            crate::start_menu::RecommendedKind::File => t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件"),
+                        };
+                        text(dc, meta, RECT { left: rc.left + sc(34), top: rc.top + hh * 55 / 100, right: rc.right - sc(8), bottom: rc.bottom }, pal().dim, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER);
+                        SelectObject(dc, f_txt);
                     }
                     Act::SysIcon(i) => {
                         g(*a, *rc, pal().bg, pal().hover, sc(8));

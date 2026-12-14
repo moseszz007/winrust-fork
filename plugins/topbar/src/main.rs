@@ -2825,6 +2825,7 @@ unsafe fn bar_step(hwnd: HWND) {
     let p = BAR_P.get();
     let p = if p < target { (p + dt / 380.0).min(target) } else { (p - dt / 240.0).max(target) };
     BAR_P.set(p);
+    SetLayeredWindowAttributes(hwnd, 0, (ease(p) * 255.0) as u8, LWA_ALPHA);
     let shown = p > 0.0 && IsWindowVisible(hwnd) == 0;
     if shown {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);

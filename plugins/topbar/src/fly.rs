@@ -430,6 +430,7 @@ const SCTX_SEP: i32 = 9;
 
 thread_local! {
     static FOLDER_VIEW: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static FOLDER_T0: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static RENAME: RefCell<Option<(usize, String)>> = const { RefCell::new(None) };
 }
 const FV_COLS: i32 = 4;
@@ -2107,8 +2108,8 @@ unsafe fn anim_step(hw: HWND) {
             kill_ghost();
         }
     } else if hw == FH.get() {
-        let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
-        let p = 1.0 - (1.0 - t).powi(3);
+        let t = (now.saturating_sub(T0.get()) as f32 / 240.0).min(1.0);
+        let p = ease(t);
         let op = if FLY.get() == Some(Kind::Start) {
             let a = appearance_cfg();
             let mut t = a.transparency.clamp(15, 100) as f32 / 100.0;
@@ -2494,8 +2495,8 @@ unsafe fn folder_menu(hw: HWND, j: usize, x: i32, y: i32) {
     ];
     let ni = name.clone();
     let acts: Vec<Option<Box<dyn FnOnce()>>> = vec![
-        Some(Box::new(move || { FOLDER_VIEW.set(Some(j)); })),
-        Some(Box::new(move || { FOLDER_VIEW.set(Some(j)); RENAME.set(Some((j, ni.clone()))); })),
+        Some(Box::new(move || { FOLDER_VIEW.set(Some(j)); FOLDER_T0.set(unsafe { now_ms() }); })),
+        Some(Box::new(move || { FOLDER_VIEW.set(Some(j)); FOLDER_T0.set(unsafe { now_ms() }); RENAME.set(Some((j, ni.clone()))); })),
         None,
         Some(Box::new(move || { crate::start_menu::delete_folder(&fid); pinned_load(); })),
     ];
@@ -2769,6 +2770,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         }
         Act::Folder(j) => {
             FOLDER_VIEW.set(Some(j));
+            FOLDER_T0.set(now_ms());
             InvalidateRect(FH.get(), null(), 0);
         }
         Act::FolderViewApp(i) => {
@@ -4008,7 +4010,18 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             if let Some(j) = FOLDER_VIEW.get() {
                 let (fname, apps) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())).unwrap_or_default();
-                let (card, cells) = folder_view_layout(w, h, apps.len());
+                let (mut card, mut cells) = folder_view_layout(w, h, apps.len());
+                let e = ease((now_ms().saturating_sub(FOLDER_T0.get()) as f32 / 110.0).clamp(0.0, 1.0));
+                let dy = ((1.0 - e) * sc(8) as f32) as i32;
+                if e < 1.0 {
+                    BUSY.set(true);
+                }
+                card.top += dy;
+                card.bottom += dy;
+                for c in cells.iter_mut() {
+                    c.top += dy;
+                    c.bottom += dy;
+                }
                 fill(dc, card, pal().line, sc(18));
                 fill(dc, inset(card, sc(1)), mix(pal().bg, pal().text, 0.06), sc(17));
                 let renaming = RENAME.with_borrow(|r| r.as_ref().filter(|(rj, _)| *rj == j).map(|(_, b)| b.clone()));

@@ -305,6 +305,7 @@ thread_local! {
     static TAPPS: RefCell<Vec<TIcon>> = const { RefCell::new(Vec::new()) };
     static SHOWN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) }; // tray icons kept on the bar (by exe); None = none: every tray icon lives in the chevron flyout
     static TRAYFLY: Cell<HWND> = const { Cell::new(null_mut()) };
+    static TRAY_MENU: Cell<u64> = const { Cell::new(0) }; // when a tray icon's own menu was just opened from the flyout
     static TF_ANIM: Cell<(u64, i32, i32)> = const { Cell::new((0, 0, 0)) }; // tray flyout: when it opened, its final x, y
     static FHOT: Cell<i32> = const { Cell::new(-1) };
     static HOT: Cell<i32> = const { Cell::new(NONE) };
@@ -539,17 +540,23 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if msg == WM_MBUTTONDOWN {
                     toggle_shown(&key);
                     InvalidateRect(hwnd, null(), 0);
+                } else if msg == WM_RBUTTONDOWN {
+                    TRAY_MENU.set(now_ms());
+                    tray_click(t, false); // keep the flyout visible while the app's own menu is open
                 } else {
                     ShowWindow(hwnd, SW_HIDE);
                     InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0); // the bar's chevron turns with it
-                    tray_click(t, msg == WM_LBUTTONDOWN);
+                    tray_click(t, true);
                 }
             }
             0
         }
         WM_ACTIVATE if wp & 0xffff == 0 => {
-            ShowWindow(hwnd, SW_HIDE);
-            InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0); // the bar's chevron turns with it
+            // opening a tray icon's own menu from the flyout steals the foreground; keep the flyout up for that
+            if now_ms().saturating_sub(TRAY_MENU.get()) > 800 {
+                ShowWindow(hwnd, SW_HIDE);
+                InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0); // the bar's chevron turns with it
+            }
             0
         }
         WM_TIMER => {

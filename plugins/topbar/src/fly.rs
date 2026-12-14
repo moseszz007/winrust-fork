@@ -3630,10 +3630,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 fill(dc, RECT { left: sc(32), top: sc(53), right: sc(w - 32), bottom: sc(55) }, accent, sc(1));
             }
             {
-                let cap = r(w - 126, 26, w - 26, 50);
-                fill(dc, cap, mix(card, pal().text, 0.06), sc(7));
+                let cap = r(w - 130, 26, w - 26, 50);
                 SelectObject(dc, f_small);
-                text(dc, "Ctrl+Space", cap, pal().dim, DT_CENTER | DT_VCENTER);
+                text(dc, "Ctrl+Space", cap, pal().dim, DT_RIGHT | DT_VCENTER);
                 SelectObject(dc, f_txt);
             }
             let f = filtered();

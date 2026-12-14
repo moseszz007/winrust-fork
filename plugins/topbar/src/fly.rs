@@ -3651,20 +3651,23 @@ unsafe fn paint(hw: HWND, k: Kind) {
         }
         Kind::Start => {
             let accent = crate::start_ui::accent(&appearance_cfg());
-            fill_gradient(dc, inset(cr, 1), mix(pal().bg, pal().text, 0.035), mix(pal().bg, 0u32, 0.06), sc(20));
-            let bg_top = mix(pal().bg, pal().text, 0.035);
-            let bg_bot = mix(pal().bg, 0u32, 0.06);
-            let hov = mix(pal().hover, accent, 0.12);
+            fill_gradient(dc, inset(cr, 1), mix(pal().bg, pal().text, 0.075), mix(pal().bg, 0u32, 0.22), sc(20));
+            let bg_top = mix(pal().bg, pal().text, 0.075);
+            let bg_bot = mix(pal().bg, 0u32, 0.22);
+            let surf = mix(bg_top, pal().text, 0.09); // raised card surface (pinned/folder tiles, search)
+            let hov = mix(mix(bg_top, pal().text, 0.06), accent, 0.18); // clearly visible hover: lighter + accent tint
             let bg_at = |y: i32| {
                 let fr = ((y - cr.top) as f32 / (cr.bottom - cr.top).max(1) as f32).clamp(0.0, 1.0);
                 mix(bg_top, bg_bot, fr)
             };
+            let edge_at = |y: i32| mix(bg_at(y), pal().text, 0.15); // hairline dividers that follow the gradient
+            fill(dc, r(26, 1, w - 26, 2), mix(accent, bg_top, 0.55), 0); // soft accent line along the panel's top edge
             if QUERY.with_borrow(|q| !q.is_empty()) {
                 fill(dc, r(18, 18, w - 18, 58), accent, sc(38));
             }
-            surface(dc, r(20, 20, w - 20, 56), card, sc(36));
+            surface(dc, r(20, 20, w - 20, 56), surf, sc(36));
             SelectObject(dc, f_glyph);
-            text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
+            text(dc, "\u{E721}", r(28, 20, 56, 56), if QUERY.with_borrow(|q| q.is_empty()) { pal().dim } else { accent }, DT_CENTER);
             SelectObject(dc, f_txt);
             let q = QUERY.with_borrow(|q| q.clone());
             if q.is_empty() {
@@ -3729,13 +3732,18 @@ unsafe fn paint(hw: HWND, k: Kind) {
             if q_empty {
                 SelectObject(dc, f_semi);
                 if slots > 0 {
-                    text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 58, w - 24, 82), pal().text, DT_LEFT);
+                    fill(dc, r(15, 64, 19, 78), accent, 2);
+                    text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(28, 58, w - 24, 82), pal().text, DT_LEFT);
                 }
                 if rec_show {
-                    text(dc, t!("Рекомендуем", "Recommended", ja: "おすすめ", pt: "Recomendados", zh: "推荐"), r(24, rec_y, w - 24, rec_y + 22), pal().text, DT_LEFT);
+                    if slots > 0 {
+                        fill(dc, r(20, rec_y - 12, w - 20, rec_y - 11), edge_at(sc(rec_y - 12)), 0);
+                    }
+                    fill(dc, r(15, rec_y + 4, 19, rec_y + 18), accent, 2);
+                    text(dc, t!("Рекомендуем", "Recommended", ja: "おすすめ", pt: "Recomendados", zh: "推荐"), r(28, rec_y, w - 24, rec_y + 22), pal().text, DT_LEFT);
                     if rec_rows == 0 {
                         SelectObject(dc, f_small);
-                        text(dc, t!("Нет рекомендаций", "Nothing to recommend", ja: "おすすめはありません", pt: "Nada a recomendar", zh: "暂无推荐"), r(24, rec_y + 22, w - 24, rec_y + 44), pal().dim, DT_LEFT);
+                        text(dc, t!("Нет рекомендаций", "Nothing to recommend", ja: "おすすめはありません", pt: "Nada a recomendar", zh: "暂无推荐"), r(28, rec_y + 22, w - 24, rec_y + 44), pal().dim, DT_LEFT);
                         SelectObject(dc, f_txt);
                     }
 
@@ -3745,22 +3753,28 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         SelectObject(dc, f_txt);
                     }
                 }
+                if slots > 0 || rec_show {
+                    fill(dc, r(20, ly - 30, w - 20, ly - 29), edge_at(sc(ly - 30)), 0);
+                }
+                fill(dc, r(15, ly - 20, 19, ly - 6), accent, 2);
                 let list_hdr = if FOLDERS_VIEW.get() { t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹") } else { t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用") };
-                text(dc, list_hdr, r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
+                text(dc, list_hdr, r(28, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
                 // the view switch: A–Z list, categories, folders
                 let pills = view_pills(w, ly);
-                fill(dc, r(pills[0].left - 3, pills[0].top - 3, pills[2].right + 3, pills[2].bottom + 3), mix(card, pal().text, 0.05), sc(11));
+                let ty = (pills[0].top + pills[0].bottom) / 2;
+                let track = mix(bg_at(ty), 0u32, 0.22);
+                fill(dc, r(pills[0].left - 3, pills[0].top - 3, pills[2].right + 3, pills[2].bottom + 3), track, sc(11));
                 let labels = [t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z"), t!("Категории", "Categories", ja: "カテゴリ", pt: "Categorias", zh: "分类"), t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹")];
                 for (i, rr) in pills.into_iter().enumerate() {
                     let active = match i { 0 => !CATS.get() && !FOLDERS_VIEW.get(), 1 => CATS.get(), _ => FOLDERS_VIEW.get() };
                     if active {
-                        fill(dc, rr, mix(card, accent, 0.22), sc(9));
-                        fill(dc, RECT { left: rr.left + sc(8), top: rr.top + 1, right: rr.right - sc(8), bottom: rr.top + 2 }, mix(card, pal().text, 0.22), 0);
+                        fill(dc, rr, mix(track, accent, 0.42), sc(9));
+                        fill(dc, RECT { left: rr.left + sc(8), top: rr.top + 1, right: rr.right - sc(8), bottom: rr.top + 2 }, mix(track, pal().text, 0.28), 0);
                     } else {
-                        g(Act::StartView(i as u8), rr, mix(card, pal().text, 0.05), mix(mix(card, pal().text, 0.11), accent, 0.14), sc(9));
+                        g(Act::StartView(i as u8), rr, track, mix(track, accent, 0.28), sc(9));
                     }
                     SelectObject(dc, f_small);
-                    text(dc, labels[i], rr, if active { pal().text } else { pal().dim }, DT_CENTER);
+                    text(dc, labels[i], rr, if active { pal().text } else { mix(pal().dim, pal().text, 0.25) }, DT_CENTER);
                 }
                 SelectObject(dc, f_txt);
                 if !CATS.get() && !FOLDERS_VIEW.get() {
@@ -3843,14 +3857,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let sel = i == SEL.get();
                         let row_sel = sel && i >= pins; // the pinned grid is not "selected" the way a list row is
                         if i < pins {
-                            fill(dc, *rc, mix(pal().bg, pal().text, 0.035), sc(8));
+                            surface(dc, *rc, surf, sc(12));
                         }
                         if pulse > 0.0 || row_sel {
                             BUSY.set(BUSY.get() || pulse > 0.0);
                             fill(dc, *rc, mix(if row_sel { mix(pal().bg, pal().accent, 0.16) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
                         }
-                        let row_bg = if i < pins { bg_top } else { bg_at((rc.top + rc.bottom) / 2) };
-                        g(*a, *rc, if row_sel { mix(pal().bg, pal().accent, 0.16) } else { row_bg }, if row_sel { mix(pal().hover, pal().accent, 0.18) } else { hov }, sc(8));
+                        let row_bg = if i < pins { surf } else { bg_at((rc.top + rc.bottom) / 2) };
+                        g(*a, *rc, if row_sel { mix(pal().bg, pal().accent, 0.16) } else { row_bg }, if row_sel { mix(pal().hover, pal().accent, 0.18) } else { hov }, if i < pins { sc(12) } else { sc(8) });
                         if row_sel {
                             let b = mix(pal().bg, pal().accent, 0.32);
                             fill(dc, RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + 1 }, b, 0);
@@ -3869,6 +3883,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             // pinned app: a tile in the grid, icon over a centred label
                             let sz = sc(32);
                             let ix = rc.left + (rc.right - rc.left - sz) / 2;
+                            fill(dc, RECT { left: ix - sc(4), top: rc.top + sc(6), right: ix + sz + sc(4), bottom: rc.top + sc(6) + sc(40) }, mix(surf, accent, 0.12), sc(10));
                             let ic = start_icon(&app.1, sz);
                             if !ic.is_null() {
                                 DrawIconEx(dc, ix, rc.top + sc(10), ic, sz, sz, 0, null_mut(), DI_NORMAL);
@@ -3920,17 +3935,17 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             // an alphabetical rail: the letter once, a hairline above each new letter
                             let new_letter = letter(i) != if i > pins { letter(i - 1) } else { None };
                             if new_letter {
-                                fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.12), 0);
+                                fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(bg_at(rc.top), pal().text, 0.15), 0);
                                 if let Some(c) = letter(i) {
                                     let chip = RECT { left: rc.left + sc(10), top: rc.top + sc(3), right: rc.left + sc(34), bottom: rc.top + sc(23) };
-                                    fill(dc, chip, mix(pal().bg, pal().text, 0.07), sc(6));
+                                    fill(dc, chip, mix(bg_at(rc.top), accent, 0.22), sc(6));
                                     SelectObject(dc, f_label);
-                                    text(dc, &c.to_string(), chip, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+                                    text(dc, &c.to_string(), chip, mix(accent, pal().text, 0.25), DT_CENTER);
                                     SelectObject(dc, f_txt); // the row's own name must not inherit the rail's face
                                 }
                             }
                         } else if folder.is_some() {
-                            fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(pal().bg, pal().text, 0.09), 0);
+                            fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(bg_at(rc.top), pal().text, 0.14), 0);
                         }
                         let (ix, tx) = if in_cats {
                             (rc.left + sc(30), rc.left + sc(62))
@@ -3991,11 +4006,13 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let rc_adj = RECT { top: rc.top + fdy, bottom: rc.bottom + fdy, ..*rc };
                         let rc = &rc_adj;
                         let (name, apps) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())).unwrap_or_default();
-                        g(*a, *rc, bg_at((rc.top + rc.bottom) / 2), hov, sc(8));
+                        surface(dc, *rc, surf, sc(12));
+                        g(*a, *rc, surf, hov, sc(12));
                         let n = apps.len();
                         let area = sc(36);
                         let ax = rc.left + (rc.right - rc.left - area) / 2;
                         let ay = rc.top + sc(7);
+                        fill(dc, RECT { left: ax - sc(2), top: ay - sc(2), right: ax + area + sc(2), bottom: ay + area + sc(2) }, mix(surf, accent, 0.12), sc(10));
                         if n == 0 {
                             SelectObject(dc, f_glyph);
                             text(dc, "\u{E8B7}", RECT { left: ax, top: ay, right: ax + area, bottom: ay + area }, pal().accent, DT_CENTER);
@@ -4017,7 +4034,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         if n > 4 {
                             let extra = format!("+{}", n - 4);
                             let badge = RECT { left: rc.right - sc(30), top: rc.top + sc(4), right: rc.right - sc(6), bottom: rc.top + sc(20) };
-                            fill(dc, badge, mix(card, accent, 0.22), sc(8));
+                            fill(dc, badge, mix(surf, accent, 0.30), sc(8));
                             SelectObject(dc, f_small);
                             text(dc, &extra, badge, accent, DT_CENTER);
                         }
@@ -4026,7 +4043,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     Act::Recent(i) => {
                         let items = recent::list();
                         let Some(it) = items.get(i) else { continue };
-                        g(*a, *rc, bg_at((rc.top + rc.bottom) / 2), hov, sc(8));
+                        let rcard = mix(bg_at((rc.top + rc.bottom) / 2), pal().text, 0.08);
+                        fill(dc, *rc, rcard, sc(10));
+                        g(*a, *rc, rcard, hov, sc(10));
                         let ic = recent_icon(&it.path, sc(20));
                         if !ic.is_null() {
                             DrawIconEx(dc, rc.left + sc(6), (rc.top + rc.bottom - sc(20)) / 2, ic, sc(20), sc(20), 0, null_mut(), DI_NORMAL);
@@ -4088,6 +4107,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     fade_v(dc, RECT { left: sc(12), top: lb_p - sc(26), right: sc(w - 12), bottom: lb_p }, bg_at(lb_p), 0, 255);
                 }
             }
+            fill(dc, RECT { left: sc(16), top: sc(h - 62), right: sc(w - 16), bottom: sc(h - 62) + 1 }, edge_at(sc(h - 62)), 0);
             let shortcuts = shortcut_list();
             for (i, s) in shortcuts.iter().enumerate() {
                 let rc = r(shortcut_x(w) + 38 * i as i32, h - 52, shortcut_x(w) + 38 * i as i32 + 34, h - 12);

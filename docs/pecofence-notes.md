@@ -84,11 +84,29 @@
   «Размер текста» в спец. возможностях), 12 DIP, до 2 строк с многоточием; боковые поля 8 DIP.
 - Кэш раскладки текста (TextLayout) — при скролле/ховере строки не пересчитываются заново.
 
-## Что внедряется в WinRust
+## Что внедрено в WinRust
 
-1. PecoFence v0.5.6 ставится как отдельный необязательный плагин `pecofence`
-   (`payload.txt` + `scripts/fetch-pecofence.ps1`, ярлык «PecoFence» в меню «Пуск»).
-2. `topbar` (`fly.rs`, `main.rs`): радиусы окон-флайаутов 8 DIP; кромка-градиент
-   (rim_top → rim_bottom) + статичный блик; hover 6% белого, 83 мс; выделение акцентом
-   20% + обводка 40%; focus ring 2 px + 1 px; движение по токенам 83/167/250/333 мс с
-   Decelerate; скролл списка — `5 мс/px`, clamp 50…1000 мс, curve point-to-point.
+1. Плагин `pecofence` — необязательный, только по выбору (в экспресс-установку не входит):
+   `scripts/fetch-pecofence.ps1` скачивает portable ZIP v0.5.6 с проверкой sha256 в `payload\`;
+   строки `payload.txt` с `@payload/...` не копируются сборщиком (файлы уже там);
+   `src/install/fences.rs` ставит семь файлов в `Program Files\PecoFence` и делает ярлык
+   «PecoFence» в меню «Пуск»; удаление гасит процессы и стирает папку (значки Windows
+   возвращает watchdog), раскладка в `%APPDATA%\PecoFence` остаётся.
+2. Общие токены — `common/src/fluent.rs` (`winrust_common::fluent`): радиусы 8/4 DIP,
+   hairline 1 px, кромка 28%/5%, блик 16%, hover 6% / pressed 4%, выделение 20% + обводка 40%,
+   focus ring 2+1, длительности 83/167/250/333 мс, кривые decelerate / accelerate /
+   point-to-point / collapse (cubic-bezier), скролл `scroll_ms` = 5 мс/px, clamp 50…1000 мс.
+   Тесты: `cargo test -p winrust-common`.
+3. `topbar` целиком на этих токенах: кромка-градиент и радиус 8 у всех флайаутов
+   (Quick, Wi‑Fi, календарь, меню панели, микшер, устройства вывода, батареи, погода, «Пуск»),
+   hover/выделение/обводка и focus ring 2+1 в «Пуске», блик пластины, скролл списка по правилу
+   5 мс/px; tray-flyout, tooltip и Alt+Tab — радиус 8; stagger 16 мс, появление 250 мс,
+   малые появления 167 мс, hover 83 мс, press 333 мс, панель 333/167 мс.
+   Проверка: `cargo test -p topbar` (91 тест).
+
+## Что дальше
+
+- Единый focus ring 2+1 для клавиатурной навигации вне «Пуска» (списки Wi‑Fi, меню панели).
+- Перенос токенов в `rtaskmgr-win32` и `rust-settings` (nwg): радиусы, hover, длительности.
+- compositor-анимации (D2D/DComp) вместо покадровой перерисовки GDI — как в PecoFence `render`.
+- Тяжёлые оболочки (контекстные меню) — в отдельный процесс, как `shellhost` PecoFence.

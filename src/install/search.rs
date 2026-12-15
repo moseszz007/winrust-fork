@@ -38,14 +38,17 @@ pub(crate) fn has_wsearch() -> bool {
 pub(crate) fn install() -> Result<(), String> {
     let j = journal()?; // before anything changes: a failed install is rolled back from it
     with_payload(&["rs.exe", "rs-launcher.exe"], |src| {
-        run(src.join("rs.exe").to_str().unwrap(), &["--install"])?; // copies itself to Program Files, registers boot tasks
+        let rs_exe = src.join("rs.exe");
+        let rs_exe_s = rs_exe.to_str().ok_or_else(|| "the install path is not valid UTF-8".to_string())?;
+        run(rs_exe_s, &["--install"])?; // copies itself to Program Files, registers boot tasks
         let dst = prog_dir().join("rs-launcher.exe"); // must live somewhere stable: --autostart registers its own path
         let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
         put(&src.join("rs-launcher.exe"), &dst)?;
         if logon_task("rs-launcher", &dst) {
             let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/f"]);
         } else {
-            run(dst.to_str().unwrap(), &["--autostart"])?; // fallback: Run key
+            let dst_s = dst.to_str().ok_or_else(|| "the install path is not valid UTF-8".to_string())?;
+            run(dst_s, &["--autostart"])?; // fallback: Run key
         }
         // with the desktop user's normal token (launch::program): started from here it would inherit admin rights, and
         // every file opened from search would run elevated too.
@@ -76,7 +79,11 @@ pub(crate) fn uninstall() -> Result<(), String> {
         let _ = run("sc.exe", &["start", "WSearch"]);
     }
     // run the unpacked copy: an exe cannot delete itself, so the installed one would leave its folder behind
-    let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));
+    let files = with_payload(&["rs.exe"], |src| {
+        let rs_exe = src.join("rs.exe");
+        let rs_exe_s = rs_exe.to_str().ok_or_else(|| "the install path is not valid UTF-8".to_string())?;
+        run(rs_exe_s, &["--uninstall"])
+    });
     let _ = fs::remove_dir_all(prog_dir());
     files
 }

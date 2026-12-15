@@ -1,3 +1,4 @@
+#![allow(dead_code)] // the rust-explorer plugin is out of the installer (c891ad9); this module (registry DWORD snapshots/backups) stays tested and ready for its return
 //! Snapshot and restore the DWORDs changed by rust-explorer.
 
 pub(crate) type Dword<'a> = (&'a str, &'a str);

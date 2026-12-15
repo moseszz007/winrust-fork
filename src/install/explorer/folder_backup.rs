@@ -1,3 +1,4 @@
+#![allow(dead_code)] // the rust-explorer plugin is out of the installer (c891ad9); this module (folder binding export/retarget checks) stays tested and ready for its return
 //! Check that a registry export belongs to one folder verb before replaying it.
 const HEADER: &str = "Windows Registry Editor Version 5.00";
 

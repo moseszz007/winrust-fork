@@ -26,7 +26,11 @@ impl Journal {
                 j.entries()?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir_all(j.0.parent().unwrap()).map_err(|e| e.to_string())?;
+                if let Some(p) = j.0.parent() {
+                    fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                } else {
+                    return Err("no parent dir for journal".to_string());
+                }
                 let text: String = legacy().iter().filter_map(Entry::line).map(|l| l + "\n").collect();
                 let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&j.0)
                     .map_err(|e| format!("{}: {e}", j.0.display()))?;

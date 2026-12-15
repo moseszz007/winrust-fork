@@ -1,3 +1,4 @@
+#![allow(dead_code)] // the rust-explorer plugin is out of the installer (c891ad9); this module (service state restore logic) stays tested and ready for its return
 //! Restore the saved running state in the order Windows allows.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

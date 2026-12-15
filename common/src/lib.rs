@@ -182,7 +182,9 @@ pub fn set_lang(l: Lang) -> bool {
     LANG_AT.store(now_ms(), Relaxed);
     let ok = match file() {
         Some(f) => {
-            let _ = std::fs::create_dir_all(f.parent().unwrap());
+            if let Some(p) = f.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
             std::fs::write(&f, l.code()).is_ok()
         }
         None => false,

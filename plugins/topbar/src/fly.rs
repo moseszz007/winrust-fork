@@ -4174,8 +4174,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let fp = powers().len() as i32;
             if fp > 0 {
-                let sx = w - 16 - fp * 44 - sc(6);
-                fill(dc, RECT { left: sx, top: h - sc(46), right: sx + 1, bottom: h - sc(18) }, pal().line, 0);
+                let sx = sc(w - 16 - fp * 44 - 6);
+                fill(dc, RECT { left: sx, top: sc(h - 46), right: sx + 1, bottom: sc(h - 18) }, pal().line, 0);
             }
             // profile bar: avatar, name, and the note / "click again" hint in place of the name
             let prof = bottom_cfg().profile;
@@ -4188,7 +4188,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 _ => user,
             };
             if prof.show || !note.is_empty() || CONFIRM.get() > 0 {
-                let av = RECT { left: sc(20), top: h - sc(47), right: sc(50), bottom: h - sc(17) };
+                let av = r(20, h - 47, 50, h - 17);
                 fill(dc, av, mix(bg_at(av.bottom), pal().text, 0.10), sc(30));
                 SelectObject(dc, f_glyph);
                 text(dc, "\u{E77B}", av, pal().text, DT_CENTER | DT_VCENTER);

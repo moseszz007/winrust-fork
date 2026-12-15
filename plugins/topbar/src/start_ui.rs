@@ -22,10 +22,10 @@ pub struct StartMetrics {
 
 impl StartMetrics {
     pub const fn normal() -> Self {
-        Self { pad_x: 20, header_y: 88, tile_h: 88, grid_gap: 12, section_gap: 34, rec_gap: 14, rec_header_h: 22, rec_row_h: 38, rec_item_h: 36, list_pad_x: 12, list_row_h: 42, list_bottom: 64, list_gap: 46, typed_list_y: 66 }
+        Self { pad_x: 20, header_y: 88, tile_h: 88, grid_gap: 12, section_gap: 26, rec_gap: 14, rec_header_h: 22, rec_row_h: 38, rec_item_h: 36, list_pad_x: 12, list_row_h: 42, list_bottom: 64, list_gap: 34, typed_list_y: 66 }
     }
     pub const fn compact() -> Self {
-        Self { pad_x: 16, header_y: 84, tile_h: 78, grid_gap: 6, section_gap: 20, rec_gap: 10, rec_header_h: 20, rec_row_h: 32, rec_item_h: 30, list_pad_x: 10, list_row_h: 34, list_bottom: 56, list_gap: 30, typed_list_y: 62 }
+        Self { pad_x: 16, header_y: 84, tile_h: 78, grid_gap: 6, section_gap: 18, rec_gap: 10, rec_header_h: 20, rec_row_h: 32, rec_item_h: 30, list_pad_x: 10, list_row_h: 34, list_bottom: 56, list_gap: 26, typed_list_y: 62 }
     }
 }
 

@@ -3766,13 +3766,17 @@ unsafe fn paint(hw: HWND, k: Kind) {
             if q_empty {
                 SelectObject(dc, f_semi);
                 if slots > 0 {
-                    text(dc, t!("Закреплённые", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "已固定"), r(24, 58, w - 24, 82), pal().text, DT_LEFT);
+                    SelectObject(dc, f_title);
+                    text(dc, &tf!("Закреплённые · {}", "Pinned · {}", ja: "ピン留め · {}", pt: "Fixados · {}", zh: "已固定 · {}", slots), r(m.pad_x + 4, 56, w - m.pad_x, 82), pal().text, DT_LEFT);
+                    SelectObject(dc, f_semi);
                 }
                 if rec_show {
-                    text(dc, t!("Рекомендуем", "Recommended", ja: "おすすめ", pt: "Recomendados", zh: "推荐"), r(24, rec_y, w - 24, rec_y + 22), pal().text, DT_LEFT);
+                    SelectObject(dc, f_title);
+                    text(dc, t!("Рекомендуем", "Recommended", ja: "おすすめ", pt: "Recomendados", zh: "推荐"), r(m.pad_x + 4, rec_y, w - m.pad_x, rec_y + 24), pal().text, DT_LEFT);
+                    SelectObject(dc, f_semi);
                     if rec_rows == 0 {
                         SelectObject(dc, f_small);
-                        text(dc, t!("Нет рекомендаций", "Nothing to recommend", ja: "おすすめはありません", pt: "Nada a recomendar", zh: "暂无推荐"), r(24, rec_y + 22, w - 24, rec_y + 44), pal().dim, DT_LEFT);
+                        text(dc, t!("Нет рекомендаций", "Nothing to recommend", ja: "おすすめはありません", pt: "Nada a recomendar", zh: "暂无推荐"), r(m.pad_x + 4, rec_y + 24, w - m.pad_x, rec_y + 46), pal().dim, DT_LEFT);
                         SelectObject(dc, f_txt);
                     }
 
@@ -3783,7 +3787,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     }
                 }
                 let list_hdr = if FOLDERS_VIEW.get() { t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹") } else { t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "所有应用") };
-                text(dc, list_hdr, r(24, ly - 24, w - 24, ly - 2), pal().text, DT_LEFT);
+                SelectObject(dc, f_title);
+                text(dc, &format!("{} · {}", list_hdr, f.len().saturating_sub(pins)), r(m.pad_x + 4, ly - 26, w - m.pad_x, ly - 2), pal().text, DT_LEFT);
+                SelectObject(dc, f_semi);
                 // the view switch: A–Z list, categories, folders
                 let pills = view_pills(w, ly);
                 let ty = (pills[0].top + pills[0].bottom) / 2;

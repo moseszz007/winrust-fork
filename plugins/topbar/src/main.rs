@@ -3212,8 +3212,12 @@ unsafe fn fade_v(dc: HDC, r: RECT, c: u32, a_top: u32, a_bottom: u32) {
 /// draws the rim darker than the plate in the light theme, so the ratio depends on the palette.
 unsafe fn plate(dc: HDC, cr: RECT, bg: u32, ink: u32, rad: i32) {
     let rim = if style().light() { fluent::RIM_TOP_LIGHT } else { fluent::RIM_TOP };
+    // the one device pixel that reads as glass: lit at the top, fading to RIM_BOTTOM at the bottom
     fill_gradient(dc, cr, mix(bg, ink, rim), mix(bg, ink, fluent::RIM_BOTTOM), rad);
-    fill(dc, inset(cr, fluent::HAIRLINE), bg, rad - 1);
+    let inner = inset(cr, fluent::HAIRLINE);
+    // the plate is not a flat slab: 2.5% of light at the top edge, and a single lit pixel along it
+    fill_gradient(dc, inner, mix(bg, ink, 0.025), bg, rad - 1);
+    fill(dc, RECT { left: inner.left + rad, top: inner.top, right: inner.right - rad, bottom: inner.top + fluent::HAIRLINE }, mix(bg, ink, 0.09), 0);
 }
 
 /// The Fluent focus visual: a ring FOCUS_OUTER wide in the ink colour, and a FOCUS_INNER ring of the plate inside it, so

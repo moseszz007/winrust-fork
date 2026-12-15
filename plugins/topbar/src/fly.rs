@@ -3925,10 +3925,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         }
                         let path = wstr(&app.1);
                         if let Some(h) = path.strip_prefix(HDR_PREFIX) {
+                            // the section letter gets the same chip as the quick index, so a section start reads as a control
+                            let cy = (rc.top + rc.bottom) / 2;
+                            let chip = RECT { left: sc(12), top: cy - sc(11), right: sc(34), bottom: cy + sc(11) };
+                            fill(dc, chip, mix(bg_at(cy), accent, 0.16), sc(fluent::CORNER_SMALL));
                             SelectObject(dc, f_label);
-                            text(dc, h, RECT { left: sc(24), top: rc.top, right: sc(48), bottom: rc.bottom }, mix(pal().text, pal().dim, 0.3), DT_LEFT);
-                            fill(dc, RECT { left: sc(52), top: (rc.top + rc.bottom) / 2, right: sc(w - 20), bottom: (rc.top + rc.bottom) / 2 + 1 }, mix(pal().bg, pal().text, 0.09), 0);
-                            SelectObject(dc, f_txt);
+                            text(dc, h, chip, mix(accent, pal().text, 0.25), DT_CENTER);
+                            fill(dc, RECT { left: chip.right + sc(10), top: cy, right: sc(w - 20), bottom: cy + 1 }, mix(pal().bg, pal().text, fluent::SURFACE), 0);
+                            SelectObject(dc, f_semi);
                             break 'row;
                         }
                         let folder = path.strip_prefix(GROUP);
@@ -4071,9 +4075,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     Act::Recent(i) => {
                         let items = recent::list();
                         let Some(it) = items.get(i) else { continue };
-                        let rcard = mix(bg_at((rc.top + rc.bottom) / 2), pal().text, 0.045);
-                        fill(dc, *rc, rcard, sc(8));
-                        g(*a, *rc, rcard, hov, sc(8));
+                        let rcard = fluent::surface(bg_at((rc.top + rc.bottom) / 2), pal().text);
+                        fill(dc, *rc, mix(rcard, pal().text, 0.05), sc(fluent::CORNER));
+                        fill(dc, inset(*rc, fluent::HAIRLINE), rcard, sc(fluent::CORNER - 1));
+                        g(*a, inset(*rc, fluent::HAIRLINE), rcard, fluent::hover(rcard, pal().text), sc(fluent::CORNER - 1));
                         let ic = recent_icon(&it.path, sc(20));
                         if !ic.is_null() {
                             DrawIconEx(dc, rc.left + sc(6), (rc.top + rc.bottom - sc(20)) / 2, ic, sc(20), sc(20), 0, null_mut(), DI_NORMAL);

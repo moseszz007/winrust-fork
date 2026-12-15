@@ -10,6 +10,7 @@ use windows_sys::Win32::{
     },
 };
 
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // HWND is an opaque handle: it goes to Win32 calls, it is never dereferenced here
 pub fn force(h: HWND) {
     unsafe {
         // a click on our own window already gives us the right; attaching while its button is down would hand it back

@@ -74,11 +74,10 @@ pub fn program(target: &str) -> bool {
 /// When not elevated, spawns normally.
 pub fn run_deelevated(cmdline: &str) -> Option<u32> {
     use std::os::windows::process::CommandExt;
-    if elevated() {
-        if let Some(pid) = as_session_user(cmdline) {
+    if elevated()
+        && let Some(pid) = as_session_user(cmdline) {
             return Some(pid);
         }
-    }
     let (exe, rest) = split_cmdline(cmdline);
     let mut cmd = Command::new(&exe);
     cmd.raw_arg(rest).creation_flags(NO_WINDOW);
@@ -136,11 +135,10 @@ pub fn run_cmdline(cmdline: &str) -> bool {
 /// Splits a Windows command line into the exe and the rest (quotes around the exe are dropped).
 fn split_cmdline(cmdline: &str) -> (String, String) {
     let s = cmdline.trim();
-    if let Some(rest) = s.strip_prefix('"') {
-        if let Some(i) = rest.find('"') {
+    if let Some(rest) = s.strip_prefix('"')
+        && let Some(i) = rest.find('"') {
             return (rest[..i].to_string(), rest[i + 1..].trim_start().to_string());
         }
-    }
     match s.split_once(' ') {
         Some((exe, args)) => (exe.to_string(), args.to_string()),
         None => (s.to_string(), String::new()),

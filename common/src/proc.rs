@@ -194,6 +194,7 @@ mod tests {
 
     #[test]
     fn lists_the_children_of_a_process() {
+        #[allow(clippy::zombie_processes)] // fire and forget: the ping only wakes the window, waiting would block the caller
         let mut child = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
         let kids = super::children(&[std::process::id()]);
         let _ = child.kill();

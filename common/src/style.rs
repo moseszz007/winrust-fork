@@ -309,7 +309,7 @@ fn system_accent() -> Option<u32> {
         let name: Vec<u16> = "ColorizationColor".encode_utf16().chain([0]).collect();
         let (mut val, mut sz) = (0u32, 4u32);
         let rc = RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut val as *mut _ as *mut std::ffi::c_void, &mut sz);
-        (rc == 0).then(|| ((val >> 16) & 0xFF) << 16 | ((val >> 8) & 0xFF) << 8 | (val & 0xFF))
+        (rc == 0).then_some(((val >> 16) & 0xFF) << 16 | ((val >> 8) & 0xFF) << 8 | (val & 0xFF))
     };
     *c = (now, v);
     v
@@ -320,11 +320,10 @@ fn normal_pal() -> &'static Pal {
     let accent = system_accent().unwrap_or(PALS[0].accent);
     static CACHE: std::sync::Mutex<Option<(u32, &'static Pal)>> = std::sync::Mutex::new(None);
     let mut c = CACHE.lock().unwrap();
-    if let Some((a, p)) = *c {
-        if a == accent {
+    if let Some((a, p)) = *c
+        && a == accent {
             return p;
         }
-    }
     let base = PALS[0];
     let p: &'static Pal = Box::leak(Box::new(Pal { bg: base.bg, line: base.line, hover: base.hover, active: base.active, accent, text: base.text, dim: base.dim }));
     *c = Some((accent, p));
@@ -380,11 +379,9 @@ fn read_colors() -> [u32; 7] {
 fn parse_colors(text: &str) -> [u32; 7] {
     let mut o = [u32::MAX; 7];
     for l in text.split(['\n', ';']) {
-        if let Some((k, v)) = l.split_once('=') {
-            if let (Some(i), Ok(v)) = (COLOR_NAMES.iter().position(|n| *n == k.trim()), u32::from_str_radix(v.trim(), 16)) {
-                if v <= 0xFFFFFF { o[i] = rgb((v >> 16) as u8, (v >> 8) as u8, v as u8); }
-            }
-        }
+        if let Some((k, v)) = l.split_once('=')
+            && let (Some(i), Ok(v)) = (COLOR_NAMES.iter().position(|n| *n == k.trim()), u32::from_str_radix(v.trim(), 16))
+            && v <= 0xFFFFFF { o[i] = rgb((v >> 16) as u8, (v >> 8) as u8, v as u8); }
     }
     o
 }
@@ -536,6 +533,8 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
 
 /// The White road background over `r`: faceted ivory triangles, a few of them traced in gold.
 /// Does nothing in the other styles. Needs GDI+ started (GdiplusStartup) by the program.
+/// # Safety
+/// `dc` must be a valid device context with GDI+ already started (GdiplusStartup) and alive for the whole call.
 pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT, scale: f32) {
     use windows_sys::Win32::Graphics::GdiPlus::*;
     let ruby = style() == Style::Ruby;
@@ -680,6 +679,7 @@ pub fn icon_face() -> &'static str {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)] // tests are intentionally placed in the middle of this file
 mod tests {
     use super::*;
 

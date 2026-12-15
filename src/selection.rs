@@ -3,7 +3,8 @@
 pub(crate) const RUST_EXPLORER: &str = "rust-explorer";
 
 pub(crate) fn selected_by_default(name: &str, installed: bool) -> bool {
-    name != RUST_EXPLORER || installed
+    // pecofence is a third-party desktop app that hides the Windows desktop icons on its first start: install it only on request
+    (name != RUST_EXPLORER && name != "pecofence") || installed
 }
 
 /// The "Express" choice of the window: the recommended components (not the Explorer replacement, never the extras), and

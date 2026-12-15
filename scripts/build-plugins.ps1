@@ -10,9 +10,11 @@ function Build([string]$dir, [string[]]$a) {
 Build $root '--workspace', '--exclude', 'plugin-launcher' # the launcher embeds payload\, so it is built after the copy
 Build "$root\plugins\rust-search" @()                     # outside the workspace (needs panic = unwind, see Cargo.toml)
 New-Item -ItemType Directory -Force "$root\payload" | Out-Null
+if (-not (Test-Path "$root\payload\pecofence.exe")) { & "$PSScriptRoot\fetch-pecofence.ps1" }
 foreach ($l in Get-Content "$root\payload.txt") {
     if ($l -match '^\s*(#|$)') { continue }
     $name, $src = $l -split '=', 2
+    if ($src.Trim().StartsWith('@')) { continue } # fetched into payload\ by its own script
     Copy-Item (Join-Path $root $src.Trim()) (Join-Path "$root\payload" $name.Trim()) -Force
 }
 Write-Host "payload\ refreshed"

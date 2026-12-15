@@ -39,6 +39,7 @@ fn targets(name: &str) -> Vec<PathBuf> {
         "rust-explorer.exe" => vec![rx_dir().join(name), files_dir().join(FILES_EXE)],
         "rs-shell.exe" => vec![rx_dir().join(name)],
         "wiztree.exe" | "photoview.exe" | "rust-settings.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
+        "pecofence.exe" | "pecofence-shell.exe" | "pecofence-watchdog.exe" | "pecofence-cli.exe" | "WebView2Loader.dll" | "PecoFence-LICENSE.txt" | "PecoFence-THIRD-PARTY-LICENSES.txt" => vec![pc_dir().join(name)],
         _ => vec![],
     }
 }

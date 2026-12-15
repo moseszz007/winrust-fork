@@ -350,6 +350,7 @@ fn tile_color(name: &str) -> u32 {
         "rust-explorer" | "rust-explorer-app" => rgb(255, 159, 10),
         "wiztree" => rgb(191, 90, 242),
         "photoview" => rgb(255, 55, 95),
+        "pecofence" => rgb(255, 185, 56),
         "debloat" => rgb(100, 210, 255),
         "purge" => rgb(255, 69, 58),
         _ => rgb(142, 142, 147),

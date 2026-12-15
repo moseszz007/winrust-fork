@@ -385,6 +385,7 @@ thread_local! {
     static SCROLL: Cell<usize> = const { Cell::new(0) };
     static SCROLL_A: Cell<f32> = const { Cell::new(0.0) }; // Start: animated scroll offset (rows), eases toward SCROLL
     static SCROLL_MS: Cell<u64> = const { Cell::new(0) }; // last frame of the scroll animation (ms)
+    static SCROLL_TW: Cell<(f32, f32, u64, u64, f32)> = const { Cell::new((0.0, 0.0, 0, 0, 0.0)) }; // from, to, start ms, duration ms, last drawn offset
     static START_T0: Cell<u64> = const { Cell::new(0) }; // Start opened at (ms): the tiles' stagger
     static VIEW_T0: Cell<u64> = const { Cell::new(0) }; // Start's list view changed at (ms): the list slides in
     static SELALL: Cell<bool> = const { Cell::new(false) }; // Ctrl+A in the search: the next key replaces the query
@@ -2137,8 +2138,8 @@ unsafe fn anim_step(hw: HWND) {
             kill_ghost();
         }
     } else if hw == FH.get() {
-        let t = (now.saturating_sub(T0.get()) as f32 / 240.0).min(1.0);
-        let p = ease(t);
+        let t = (now.saturating_sub(T0.get()) as f32 / 250.0).min(1.0); // Fluent NORMAL: 250 ms
+        let p = ease_decel(t); // Fluent decelerate (0,0,0,1)
         let op = if FLY.get() == Some(Kind::Start) {
             let a = appearance_cfg();
             let mut t = a.transparency.clamp(15, 100) as f32 / 100.0;
@@ -2314,7 +2315,7 @@ pub fn toggle(k: Kind) {
         }
         FIN.set((x, fy));
         T0.set(now_ms());
-        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(20), rr(20)), 1);
+        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
         if k == Kind::Start && crate::start_menu::appearance().acrylic {
             apply_acrylic(hw);
         }
@@ -3064,8 +3065,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
     BUSY.set(false);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
     let old = SelectObject(dc, bmp);
-    fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(20));
-    fill(dc, inset(cr, 1), pal().bg, sc(20));
+    // Fluent glass rim (PecoFence theme.rs): one device pixel, lit from the top — rim_top at 28% -> rim_bottom at 5%
+    fill_gradient(dc, cr, mix(pal().bg, pal().text, 0.28), mix(pal().bg, pal().text, 0.05), sc(8));
+    fill(dc, inset(cr, 1), pal().bg, sc(8));
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let gface = wide(winrust_common::style::icon_face());
@@ -3651,11 +3653,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
         }
         Kind::Start => {
             let accent = crate::start_ui::accent(&appearance_cfg());
-            fill_gradient(dc, inset(cr, 1), mix(pal().bg, pal().text, 0.075), mix(pal().bg, 0u32, 0.22), sc(20));
-            let bg_top = mix(pal().bg, pal().text, 0.075);
-            let bg_bot = mix(pal().bg, 0u32, 0.22);
+            fill_gradient(dc, inset(cr, 1), mix(pal().bg, pal().text, 0.06), mix(pal().bg, 0u32, 0.16), sc(7));
+            let bg_top = mix(pal().bg, pal().text, 0.06);
+            let bg_bot = mix(pal().bg, 0u32, 0.16);
+            // PecoFence glass sheen: rim_top at 16% fading out by mid-height (static, gives the plate depth)
+            let sheen_b = cr.top + ((cr.bottom - cr.top) as f32 * 0.52) as i32;
+            fade_v(dc, RECT { left: cr.left + 2, top: cr.top + 2, right: cr.right - 2, bottom: sheen_b }, rgb(255, 255, 255), 40, 0);
             let surf = mix(bg_top, pal().text, 0.055); // soft tile surface (pinned tiles, search field)
-            let hov = mix(mix(bg_top, pal().text, 0.06), accent, 0.14); // hover: lighter with a hint of accent
+            let hov = mix(bg_top, pal().text, 0.065); // Fluent subtle hover: white 6% (PecoFence subtle_hover)
             let bg_at = |y: i32| {
                 let fr = ((y - cr.top) as f32 / (cr.bottom - cr.top).max(1) as f32).clamp(0.0, 1.0);
                 mix(bg_top, bg_bot, fr)
@@ -3696,7 +3701,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let f = filtered();
             let StartLayout { pins, slots, rec_y, rec_rows, rec_show, list_y: ly, rows, .. } = start_layout(&f, w, h);
-            // smooth scrolling: the drawn row offset eases toward the target row; keeps animating until it lands
+            // smooth scrolling (WinUI ScrollPresenter rule, PecoFence motion.rs): 5 ms per pixel, 50..1000 ms, point-to-point curve
             let now = now_ms();
             let m = crate::start_ui::metrics(&appearance_cfg());
             let maxs = f.len().saturating_sub(pins);
@@ -3704,24 +3709,28 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 SCROLL.set(maxs);
             }
             let target = SCROLL.get() as f32;
-            let mut cur = SCROLL_A.get().clamp(0.0, maxs as f32);
-            {
-                let dt = now.saturating_sub(SCROLL_MS.get()).min(24) as f32;
-                SCROLL_MS.set(now);
-                let d = target - cur;
-                if d.abs() > 0.015 {
-                    cur += d * (1.0 - (-dt / 55.0).exp());
-                    if (target - cur).abs() < 0.015 {
-                        cur = target;
-                    }
-                    BUSY.set(true);
-                } else {
-                    cur = target;
-                }
-                SCROLL_A.set(cur);
+            let (mut from, mut to, mut t0, mut dur, last) = SCROLL_TW.get();
+            let cur_a = SCROLL_A.get().clamp(0.0, maxs as f32);
+            if to != target || (cur_a - last).abs() > 0.2 {
+                from = cur_a;
+                to = target;
+                t0 = now;
+                let dist_px = (to - from).abs() * m.list_row_h as f32 * SCALE.get();
+                dur = (dist_px * 5.0).clamp(50.0, 1000.0) as u64;
             }
+            let cur = if dur == 0 || (to - from).abs() < 0.001 {
+                target
+            } else {
+                let p = (now.saturating_sub(t0) as f32 / dur as f32).clamp(0.0, 1.0);
+                if p < 1.0 {
+                    BUSY.set(true);
+                }
+                from + (to - from) * ease_p2p(p)
+            };
+            SCROLL_A.set(cur);
+            SCROLL_TW.set((from, to, t0, dur, cur));
             // view switch: the list rows slide in from the right
-            let vk = ease((now.saturating_sub(VIEW_T0.get()) as f32 / 160.0).clamp(0.0, 1.0));
+            let vk = ease_decel((now.saturating_sub(VIEW_T0.get()) as f32 / 167.0).clamp(0.0, 1.0));
             if vk < 1.0 {
                 BUSY.set(true);
             }
@@ -3827,7 +3836,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let mut rc_adj: RECT = *rc;
                         if i < pins {
                             // the pinned tiles slide in one after another while the panel opens
-                            let e = ease((((now.saturating_sub(START_T0.get())) as f32 - 12.0 * i as f32) / 180.0).clamp(0.0, 1.0));
+                            let e = ease_decel((((now.saturating_sub(START_T0.get())) as f32 - 16.0 * i as f32) / 250.0).clamp(0.0, 1.0));
                             if e < 1.0 {
                                 BUSY.set(true);
                             }
@@ -3848,21 +3857,27 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let row_bg = bg_at((rc.top + rc.bottom) / 2);
                         if pulse > 0.0 || row_sel {
                             BUSY.set(BUSY.get() || pulse > 0.0);
-                            fill(dc, *rc, mix(if row_sel { mix(pal().bg, pal().accent, 0.16) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
+                            fill(dc, *rc, mix(if row_sel { mix(pal().bg, pal().accent, 0.20) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
                         }
-                        g(*a, *rc, if row_sel { mix(pal().bg, pal().accent, 0.16) } else { row_bg }, if row_sel { mix(pal().hover, pal().accent, 0.18) } else { hov }, if i < pins { sc(10) } else { sc(8) });
+                        g(*a, *rc, if row_sel { mix(pal().bg, pal().accent, 0.20) } else { row_bg }, if row_sel { mix(hov, pal().accent, 0.20) } else { hov }, if i < pins { sc(10) } else { sc(8) });
                         if row_sel {
-                            let b = mix(pal().bg, pal().accent, 0.32);
+                            let b = mix(pal().bg, pal().accent, 0.40);
                             fill(dc, RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + 1 }, b, 0);
                             fill(dc, RECT { left: rc.left, top: rc.bottom - 1, right: rc.right, bottom: rc.bottom }, b, 0);
                             fill(dc, RECT { left: rc.right - 1, top: rc.top, right: rc.right, bottom: rc.bottom }, b, 0);
                         }
                         if row_sel && KNAV.get() {
-                            let f = mix(pal().bg, pal().accent, 0.75);
-                            fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.top + 3 }, f, 0);
-                            fill(dc, RECT { left: rc.left + 1, top: rc.bottom - 3, right: rc.right - 1, bottom: rc.bottom - 1 }, f, 0);
-                            fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.left + 3, bottom: rc.bottom - 1 }, f, 0);
-                            fill(dc, RECT { left: rc.right - 3, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 }, f, 0);
+                            // Fluent focus visual (PecoFence theme.rs): 2 px outer ring + 1 px inner ring
+                            let outer = pal().text;
+                            let inner = if style().light() { rgb(255, 255, 255) } else { mix(pal().bg, 0u32, 0.7) };
+                            fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.top + 3 }, outer, 0);
+                            fill(dc, RECT { left: rc.left + 1, top: rc.bottom - 3, right: rc.right - 1, bottom: rc.bottom - 1 }, outer, 0);
+                            fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.left + 3, bottom: rc.bottom - 1 }, outer, 0);
+                            fill(dc, RECT { left: rc.right - 3, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 }, outer, 0);
+                            fill(dc, RECT { left: rc.left + 3, top: rc.top + 3, right: rc.right - 3, bottom: rc.top + 4 }, inner, 0);
+                            fill(dc, RECT { left: rc.left + 3, top: rc.bottom - 4, right: rc.right - 3, bottom: rc.bottom - 3 }, inner, 0);
+                            fill(dc, RECT { left: rc.left + 3, top: rc.top + 3, right: rc.left + 4, bottom: rc.bottom - 3 }, inner, 0);
+                            fill(dc, RECT { left: rc.right - 4, top: rc.top + 3, right: rc.right - 3, bottom: rc.bottom - 3 }, inner, 0);
                         }
                         let ic = icon_of_path(&app.1);
                         if i < pins {
@@ -3983,7 +3998,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         if clipped { RestoreDC(dc, saved); }
                     }
                     Act::Folder(j) => {
-                        let e = ease((((now.saturating_sub(START_T0.get())) as f32 - 12.0 * (pins + j) as f32) / 180.0).clamp(0.0, 1.0));
+                        let e = ease_decel((((now.saturating_sub(START_T0.get())) as f32 - 16.0 * (pins + j) as f32) / 250.0).clamp(0.0, 1.0));
                         if e < 1.0 {
                             BUSY.set(true);
                         }
@@ -4148,7 +4163,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             if let Some(j) = FOLDER_VIEW.get() {
                 let (fname, apps) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())).unwrap_or_default();
                 let (mut card, mut cells) = folder_view_layout(w, h, apps.len());
-                let e = ease((now_ms().saturating_sub(FOLDER_T0.get()) as f32 / 110.0).clamp(0.0, 1.0));
+                let e = ease_decel((now_ms().saturating_sub(FOLDER_T0.get()) as f32 / 167.0).clamp(0.0, 1.0));
                 let dy = ((1.0 - e) * sc(8) as f32) as i32;
                 if e < 1.0 {
                     BUSY.set(true);
@@ -4196,7 +4211,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let sctx = SCTX.with_borrow(|c| c.as_ref().map(|c| (c.x, c.y, c.t0, c.items.iter().map(|it| (it.label.clone(), it.on, it.danger, it.sep)).collect::<Vec<_>>())));
             if let Some((x0, y0, t0, items)) = sctx {
-                let e = ease((now_ms().saturating_sub(t0) as f32 / 110.0).clamp(0.0, 1.0));
+                let e = ease_decel((now_ms().saturating_sub(t0) as f32 / 167.0).clamp(0.0, 1.0));
                 let dy = ((1.0 - e) * sc(8) as f32) as i32;
                 if e < 1.0 {
                     BUSY.set(true);
@@ -4299,7 +4314,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let y = pop_y(h);
                 FIN.set((x, y));
                 SetWindowPos(hw, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(20), rr(20)), 1);
+                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
             }
             InvalidateRect(hw, null(), 0);
         }
@@ -4314,7 +4329,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 START_H.set((nh as f32 / scf) as i32);
                 FIN.set((left, bottom - nh));
                 SetWindowPos(hw, null_mut(), left, bottom - nh, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
-                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, nw + 1, nh + 1, rr(20), rr(20)), 1);
+                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, nw + 1, nh + 1, rr(8), rr(8)), 1);
                 InvalidateRect(hw, null(), 0);
                 return 0;
             }

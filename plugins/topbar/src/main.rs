@@ -2761,6 +2761,37 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 fn ease(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
+/// Fluent "decelerate" curve (cubic-bezier 0,0,0,1): entrances — fast out, slow in (PecoFence motion.rs).
+fn ease_decel(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+}
+/// CSS-style cubic-bezier easing with control points (x1,y1,x2,y2), like PecoFence's bezier_easing.
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let cx = 3.0 * x1;
+    let bx = 3.0 * (x2 - x1) - cx;
+    let ax = 1.0 - cx - bx;
+    let cy = 3.0 * y1;
+    let by = 3.0 * (y2 - y1) - cy;
+    let ay = 1.0 - cy - by;
+    let sx = |s: f32| ((ax * s + bx) * s + cx) * s;
+    let sy = |s: f32| ((ay * s + by) * s + cy) * s;
+    let (mut lo, mut hi, mut s) = (0.0f32, 1.0f32, t);
+    for _ in 0..20 {
+        let x = sx(s);
+        if (x - t).abs() < 0.0005 {
+            break;
+        }
+        if x < t { lo = s; } else { hi = s; }
+        s = (lo + hi) * 0.5;
+    }
+    sy(s)
+}
+/// Fluent point-to-point curve (0.55, 0.55, 0, 1): a value moving from one resting place to another (scroll, reorder).
+fn ease_p2p(t: f32) -> f32 {
+    cubic_bezier(0.55, 0.55, 0.0, 1.0, t)
+}
 
 unsafe fn now_ms() -> u64 {
     GetTickCount64()
@@ -2775,7 +2806,7 @@ unsafe fn hv(key: i32, on: bool) -> f32 {
         let e = m.entry(key).or_insert((0.0, now));
         let dt = now.saturating_sub(e.1).min(50) as f32; // a long pause must not make the first frame jump
         e.1 = now;
-        e.0 = if e.0 < target { (e.0 + dt / 130.0).min(target) } else { (e.0 - dt / 180.0).max(target) };
+        e.0 = if e.0 < target { (e.0 + dt / 83.0).min(target) } else { (e.0 - dt / 83.0).max(target) }; // Fluent FASTER: 83 ms hover fades
         e.0
     });
     if v != target {

@@ -19,6 +19,7 @@ use std::{
 extern crate winrust_common;
 use winrust_common as i18n;
 use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
+use winrust_common::fluent;
 mod clip;
 mod widgets; // the mods' widgets on the bar
 mod hist;
@@ -433,7 +434,7 @@ unsafe fn fly_toggle() {
     let scr = GetSystemMetrics(SM_CXSCREEN);
     let (bx, bw) = bar_x_w();
     let cx = bx + layout(if vert() { axis_len() } else { bw }).apps.0 + sc(12); // above the chevron
-    SetWindowRgn(w, CreateRoundRectRgn(0, 0, fw + 1, fh + 1, rr(12), rr(12)), 1);
+    SetWindowRgn(w, CreateRoundRectRgn(0, 0, fw + 1, fh + 1, rr(fluent::CORNER), rr(fluent::CORNER)), 1);
     let (x, y) = if vert() { (side_x(fw), (cx - fh / 2).min(GetSystemMetrics(SM_CYSCREEN) - fh - sc(8)).max(sc(8))) } else { ((cx - fw / 2).min(scr - fw - sc(8)).max(sc(8)), pop_y(fh)) };
     TF_ANIM.set((now_ms(), x, y));
     SetLayeredWindowAttributes(w, 0, 0, LWA_ALPHA); // tf_step fades it in
@@ -457,10 +458,10 @@ unsafe fn tf_slide(e: f32) -> i32 {
     if at_top() { -d } else { d }
 }
 
-/// Opening progress 0..1 of the tray flyout, eased, and of its icon `n` (each one starts 25 ms after the previous).
+/// Opening progress 0..1 of the tray flyout, eased, and of its icon `n` (each one starts 16 ms after the previous).
 unsafe fn tf_progress(n: i32) -> f32 {
     let age = now_ms().saturating_sub(TF_ANIM.get().0) as f32;
-    ease(((age - 25.0 * n as f32) / 200.0).clamp(0.0, 1.0))
+    ease_decel(((age - 16.0 * n as f32) / fluent::SLOW as f32).clamp(0.0, 1.0))
 }
 
 unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -687,7 +688,7 @@ unsafe fn show_tip(s: String, cx: i32) {
     ReleaseDC(tw, dc);
     let (w, h) = (r.right + sc(16), r.bottom + sc(10));
     TIP.set(s);
-    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
+    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(fluent::CORNER), rr(fluent::CORNER)), 1);
     if vert() {
         let y = (cx - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(4)).max(sc(4));
         SetWindowPos(tw, HWND_TOPMOST, side_x(w), y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -790,7 +791,7 @@ unsafe fn sw_layout(sw: HWND) {
     let (w, h) = (tw + 2 * pad, th + 2 * pad);
     let was = IsWindowVisible(sw) != 0;
     SW_CARDS.with_borrow_mut(|(_, ids)| thumbs::unregister(sw, ids));
-    SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(18), rr(18)), 1);
+    SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(fluent::CORNER), rr(fluent::CORNER)), 1);
     SetWindowPos(sw, HWND_TOPMOST, mon.left + (scr - w) / 2, mon.top + (sch - h) / 2, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     // a light fade-in the first time it appears; switching cards afterwards must not restart it
     if was {
@@ -862,8 +863,8 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let at = || SW_CARDS.with_borrow(|(r, _)| thumbs::card_at(r, x, y));
     match msg {
         WM_TIMER if wp == 2 => {
-            let t = (now_ms().saturating_sub(SW_T0.get()) as f32 / 120.0).min(1.0);
-            SetLayeredWindowAttributes(hwnd, 0, (t * t * (3.0 - 2.0 * t) * 255.0) as u8, LWA_ALPHA);
+            let t = (now_ms().saturating_sub(SW_T0.get()) as f32 / fluent::NORMAL as f32).min(1.0);
+            SetLayeredWindowAttributes(hwnd, 0, (ease_decel(t) * 255.0) as u8, LWA_ALPHA);
             if t >= 1.0 {
                 KillTimer(hwnd, 2);
             }
@@ -2761,36 +2762,12 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 fn ease(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
-/// Fluent "decelerate" curve (cubic-bezier 0,0,0,1): entrances — fast out, slow in (PecoFence motion.rs).
+/// Fluent curves and durations are shared with the other WinRust programs (PecoFence tokens).
 fn ease_decel(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+    fluent::decelerate(t)
 }
-/// CSS-style cubic-bezier easing with control points (x1,y1,x2,y2), like PecoFence's bezier_easing.
-fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let cx = 3.0 * x1;
-    let bx = 3.0 * (x2 - x1) - cx;
-    let ax = 1.0 - cx - bx;
-    let cy = 3.0 * y1;
-    let by = 3.0 * (y2 - y1) - cy;
-    let ay = 1.0 - cy - by;
-    let sx = |s: f32| ((ax * s + bx) * s + cx) * s;
-    let sy = |s: f32| ((ay * s + by) * s + cy) * s;
-    let (mut lo, mut hi, mut s) = (0.0f32, 1.0f32, t);
-    for _ in 0..20 {
-        let x = sx(s);
-        if (x - t).abs() < 0.0005 {
-            break;
-        }
-        if x < t { lo = s; } else { hi = s; }
-        s = (lo + hi) * 0.5;
-    }
-    sy(s)
-}
-/// Fluent point-to-point curve (0.55, 0.55, 0, 1): a value moving from one resting place to another (scroll, reorder).
 fn ease_p2p(t: f32) -> f32 {
-    cubic_bezier(0.55, 0.55, 0.0, 1.0, t)
+    fluent::point_to_point(t)
 }
 
 unsafe fn now_ms() -> u64 {
@@ -2806,7 +2783,7 @@ unsafe fn hv(key: i32, on: bool) -> f32 {
         let e = m.entry(key).or_insert((0.0, now));
         let dt = now.saturating_sub(e.1).min(50) as f32; // a long pause must not make the first frame jump
         e.1 = now;
-        e.0 = if e.0 < target { (e.0 + dt / 83.0).min(target) } else { (e.0 - dt / 83.0).max(target) }; // Fluent FASTER: 83 ms hover fades
+        e.0 = if e.0 < target { (e.0 + dt / fluent::FAST as f32).min(target) } else { (e.0 - dt / fluent::FAST as f32).max(target) }; // Fluent FAST: 83 ms hover fades
         e.0
     });
     if v != target {
@@ -2833,10 +2810,10 @@ unsafe fn press(key: i32) {
     PRESS.set((key, now_ms()));
 }
 
-/// 1.0 right after the click, easing to 0 over 320 ms (keeps the painter running meanwhile).
+/// 1.0 right after the click, easing to 0 over 333 ms (keeps the painter running meanwhile).
 unsafe fn press_t(key: i32) -> f32 {
     let (k, t0) = PRESS.get();
-    let t = now_ms().saturating_sub(t0) as f32 / 320.0;
+    let t = now_ms().saturating_sub(t0) as f32 / fluent::SLOWER as f32;
     if k != key || t >= 1.0 {
         return 0.0;
     }
@@ -2861,7 +2838,7 @@ unsafe fn bar_step(hwnd: HWND) {
     let now = now_ms();
     let dt = now.saturating_sub(BAR_T.replace(now)).min(50) as f32;
     let p = BAR_P.get();
-    let p = if p < target { (p + dt / 380.0).min(target) } else { (p - dt / 240.0).max(target) };
+    let p = if p < target { (p + dt / fluent::SLOWER as f32).min(target) } else { (p - dt / fluent::NORMAL as f32).max(target) };
     BAR_P.set(p);
     SetLayeredWindowAttributes(hwnd, 0, (ease(p) * 255.0) as u8, LWA_ALPHA);
     let shown = p > 0.0 && IsWindowVisible(hwnd) == 0;

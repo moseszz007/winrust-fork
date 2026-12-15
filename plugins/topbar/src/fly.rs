@@ -2130,7 +2130,7 @@ unsafe fn anim_step(hw: HWND) {
     let now = now_ms();
     let (g, gt0, gpos) = GHOST.get();
     if hw == g {
-        let t = (now.saturating_sub(gt0) as f32 / 150.0).min(1.0);
+        let t = (now.saturating_sub(gt0) as f32 / fluent::NORMAL as f32).min(1.0);
         let q = t * t;
         SetLayeredWindowAttributes(hw, 0, ((1.0 - q) * 255.0) as u8, LWA_ALPHA);
         SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + (q * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -2138,7 +2138,7 @@ unsafe fn anim_step(hw: HWND) {
             kill_ghost();
         }
     } else if hw == FH.get() {
-        let t = (now.saturating_sub(T0.get()) as f32 / 250.0).min(1.0); // Fluent NORMAL: 250 ms
+        let t = (now.saturating_sub(T0.get()) as f32 / fluent::SLOW as f32).min(1.0); // Fluent SLOW: 250 ms
         let p = ease_decel(t); // Fluent decelerate (0,0,0,1)
         let op = if FLY.get() == Some(Kind::Start) {
             let a = appearance_cfg();
@@ -2945,7 +2945,7 @@ unsafe fn paint_wired(dc: HDC, w: i32, h: i32, f_title: HFONT, f_txt: HFONT, f_s
     };
     text(dc, &sub, r(18, 33, w - 18, 51), col, DT_LEFT);
     let top = sc(64);
-    surface(dc, r(12, top, w - 12, top + sc(126)), card(), sc(14));
+    surface(dc, r(12, top, w - 12, top + sc(126)), card(), sc(fluent::CORNER));
     if let Some(i) = &info {
         let rows = [
             (t!("Подключение", "Connection", ja: "接続", pt: "Conexão", zh: "连接"), i.name.clone()),
@@ -2964,7 +2964,7 @@ unsafe fn paint_wired(dc: HDC, w: i32, h: i32, f_title: HFONT, f_txt: HFONT, f_s
         text(dc, t!("Подключите сетевой кабель, чтобы выйти в сеть", "Plug in a network cable to get online", ja: "ネットワーク ケーブルを接続してください", pt: "Conecte um cabo de rede para ficar online", zh: "插入网线以联网"), r(24, top + sc(34), w - 24, top + sc(94)), pal().dim, DT_LEFT);
     }
     let br = r(12, h - 44, w - 12, h - 8);
-    fill(dc, br, mix(pal().bg, pal().text, 0.05), sc(10));
+    fill(dc, br, fluent::hover(pal().bg, pal().text), sc(fluent::CORNER));
     SelectObject(dc, f_txt);
     text(dc, t!("Параметры сети", "Network settings", ja: "ネットワークの設定", pt: "Configurações de rede", zh: "网络设置"), RECT { left: br.left + sc(8), ..br }, pal().accent, DT_LEFT);
     SelectObject(dc, f_gs);
@@ -3003,7 +3003,7 @@ unsafe fn paint_weather(dc: HDC, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f
         text(dc, &format!("{}° … {}°", d.max, d.min), r(w - 160, y, w - 20, y + 38), pal().text, DT_RIGHT);
     }
     let fr = r(16, h - 66, w - 16, h - 18);
-    fill(dc, fr, mix(pal().bg, pal().hover, 0.7), sc(10));
+    fill(dc, fr, mix(pal().bg, pal().hover, 0.7), sc(fluent::CORNER));
     let editing = CITY_EDIT.get();
     let hint = if editing {
         t!("Enter — применить · Esc — отмена", "Enter — apply · Esc — cancel", ja: "Enter — 適用 · Esc — キャンセル", pt: "Enter — aplicar · Esc — cancelar", zh: "Enter — 应用 · Esc — 取消").to_string()
@@ -3066,8 +3066,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
     let old = SelectObject(dc, bmp);
     // Fluent glass rim (PecoFence theme.rs): one device pixel, lit from the top — rim_top at 28% -> rim_bottom at 5%
-    fill_gradient(dc, cr, mix(pal().bg, pal().text, 0.28), mix(pal().bg, pal().text, 0.05), sc(8));
-    fill(dc, inset(cr, 1), pal().bg, sc(8));
+    fill_gradient(dc, cr, mix(pal().bg, pal().text, fluent::RIM_TOP), mix(pal().bg, pal().text, fluent::RIM_BOTTOM), sc(fluent::CORNER));
+    fill(dc, inset(cr, fluent::HAIRLINE), pal().bg, sc(fluent::CORNER));
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let gface = wide(winrust_common::style::icon_face());
@@ -3094,7 +3094,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_title);
             text(dc, t!("Микшер громкости", "Volume mixer", ja: "音量ミキサー", pt: "Mixer de volume", zh: "音量混合器"), r(20, 10, w - 92, 44), pal().text, DT_LEFT);
             for (rc, a) in rs.iter().filter(|(_, a)| matches!(a, Act::MixerPin | Act::MixerClose)) {
-                g(*a, *rc, pal().bg, pal().hover, sc(8));
+                g(*a, *rc, pal().bg, pal().hover, sc(fluent::CORNER));
                 SelectObject(dc, f_glyph);
                 let pinned = MIX_PIN.get();
                 let glyph = if matches!(a, Act::MixerPin) { if pinned { "\u{E840}" } else { "\u{E718}" } } else { "\u{E711}" };
@@ -3102,7 +3102,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let (mv, mm) = MIX_MASTER.get();
             let dev = crate::audio::current_name();
-            surface(dc, r(8, 52, w - 8, 116), card, sc(12));
+            surface(dc, r(8, 52, w - 8, 116), card, sc(fluent::CORNER));
             SelectObject(dc, f_glyph);
             text(dc, if mm || mv == 0 { "\u{E74F}" } else { "\u{E767}" }, r(16, 56, 60, 112), if mm { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
             SelectObject(dc, f_txt);
@@ -3123,7 +3123,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let idx = start + i;
                 let Some(s) = list.get(idx) else { break };
                 let y = 128 + MIX_ROW_H * i as i32;
-                surface(dc, r(8, y, w - 8, y + 50), card, sc(10));
+                surface(dc, r(8, y, w - 8, y + 50), card, sc(fluent::CORNER));
                 let ic = MIX_ICONS.with_borrow_mut(|m| *m.entry(s.exe.clone()).or_insert_with(|| if s.exe.is_empty() { null_mut() } else { unsafe { item_icon(&s.exe, sc(24)) } }));
                 if ic.is_null() {
                     SelectObject(dc, f_glyph);
@@ -3182,12 +3182,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let full = r(tl, tt, tl + 104, tt + 76);
                 if lifted == Some(i) {
                     // lifted off the grid: a soft shadow under it
-                    fill(dc, RECT { left: full.left - sc(2), top: full.top + sc(4), right: full.right + sc(2), bottom: full.bottom + sc(8) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(20));
+                    fill(dc, RECT { left: full.left - sc(2), top: full.top + sc(4), right: full.right + sc(2), bottom: full.bottom + sc(8) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(fluent::CORNER));
                 }
                 let on = states[i];
                 let base = if on { mix(card, pal().accent, 0.12) } else { card };
-                surface(dc, full, base, sc(18));
-                g(Act::Tile(i as u8), inset(full, 1), base, mix(base, pal().text, 0.05), sc(16));
+                surface(dc, full, base, sc(fluent::CORNER));
+                g(Act::Tile(i as u8), inset(full, fluent::HAIRLINE), base, fluent::hover(base, pal().text), sc(fluent::CORNER));
                 // the round icon badge: lit in the accent when on
                 let badge = r(tl + 12, tt + 12, tl + 44, tt + 44);
                 fill(dc, badge, if on { pal().accent } else { mix(card, pal().text, 0.08) }, sc(32));
@@ -3201,7 +3201,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
                 if let Some(m) = more(i as u8) {
                     let mr = r(tl + 66, tt + 8, tl + 96, tt + 38);
-                    g(m, mr, base, mix(base, pal().text, 0.1), sc(30));
+                    g(m, mr, base, fluent::hover(base, pal().text), sc(30));
                     SelectObject(dc, f_gs);
                     text(dc, "\u{E76C}", mr, pal().dim, DT_CENTER);
                 }
@@ -3214,7 +3214,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             // sliders sit together on one card
             let n = sliders();
-            surface(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 4 + 44 * n), card, sc(18));
+            surface(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 4 + 44 * n), card, sc(fluent::CORNER));
             let mut y = SL_TOP;
             let b = BRIGHT.load(Relaxed);
             if b >= 0 {
@@ -3223,14 +3223,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 track(dc, rs.iter().find(|(_, a)| *a == Act::BrightSlide).unwrap().0, b as f32 / 100.0);
                 y += 44;
             }
-            g(Act::Mute, r(24, y + 2, 60, y + 38), card, mix(card, pal().text, 0.08), sc(36));
+            g(Act::Mute, r(24, y + 2, 60, y + 38), card, fluent::hover(card, pal().text), sc(36));
             SelectObject(dc, f_glyph);
             text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
             track(dc, rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
             // the output device: the current one, a click opens the list
             let dy = SL_TOP + 44 * n + 6;
-            surface(dc, r(16, dy, w - 16, dy + 40), card, sc(18));
-            g(Act::AudioDev, r(16, dy, w - 16, dy + 40), card, mix(card, pal().text, 0.06), sc(18));
+            surface(dc, r(16, dy, w - 16, dy + 40), card, sc(fluent::CORNER));
+            g(Act::AudioDev, r(16, dy, w - 16, dy + 40), card, fluent::hover(card, pal().text), sc(fluent::CORNER));
             SelectObject(dc, f_glyph);
             text(dc, "\u{E7F5}", r(28, dy, 60, dy + 40), mix(pal().dim, pal().text, 0.5), DT_CENTER);
             SelectObject(dc, f_small);
@@ -3243,7 +3243,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             text(dc, "\u{E9E9}", r(w - 72, dy, w - 44, dy + 40), pal().dim, DT_CENTER);
             // the player: what plays now, previous / play-pause / next
             let mc = media_card(w);
-            surface(dc, mc, card, sc(18));
+            surface(dc, mc, card, sc(fluent::CORNER));
             let m = crate::quick::MEDIA.lock().unwrap().clone();
             let tr = RECT { left: mc.left + sc(14), top: mc.top + sc(9), right: mc.right - sc(16 + 40 * 3 + 4), bottom: mc.top + sc(29) };
             SelectObject(dc, f_semi);
@@ -3259,7 +3259,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             for (rc, a) in rs.iter().filter(|(_, a)| matches!(a, Act::Media(_))) {
                 let Act::Media(j) = *a else { continue };
                 if m.is_some() {
-                    g(*a, *rc, card, mix(card, pal().text, 0.08), sc(36));
+                    g(*a, *rc, card, fluent::hover(card, pal().text), sc(36));
                 }
                 let glyph = match j { 0 => "\u{E892}", 2 => "\u{E893}", _ if m.as_ref().is_some_and(|m| m.playing) => "\u{E769}", _ => "\u{E768}" };
                 text(dc, glyph, *rc, if m.is_some() { pal().text } else { pal().dim }, DT_CENTER);
@@ -3276,7 +3276,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let gear = r(w - 54, h - 50, w - 14, h - 10);
             surface(dc, gear, card, sc(40));
-            g(Act::Settings("ms-settings:"), inset(gear, 1), card, mix(card, pal().text, 0.08), sc(38));
+            g(Act::Settings("ms-settings:"), inset(gear, fluent::HAIRLINE), card, fluent::hover(card, pal().text), sc(38));
             SelectObject(dc, f_glyph);
             text(dc, "\u{E713}", gear, pal().text, DT_CENTER);
         }
@@ -3292,7 +3292,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             for (i, d) in devs.iter().enumerate() {
                 let top = 56 + 46 * i as i32;
                 let row = r(12, top, w - 12, top + 40);
-                g(Act::AudioPick(i), row, card, mix(card, pal().text, 0.06), sc(14));
+                g(Act::AudioPick(i), row, card, fluent::hover(card, pal().text), sc(fluent::CORNER));
                 SelectObject(dc, f_small);
                 text(dc, &d.name, r(24, top, w - 52, top + 40), pal().text, DT_LEFT | DT_END_ELLIPSIS);
                 if d.id == cur {
@@ -3312,7 +3312,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             for (i, d) in devs.iter().enumerate() {
                 let top = 50 + 56 * i as i32;
                 let row = r(12, top, w - 12, top + 48);
-                surface(dc, row, card, sc(14));
+                surface(dc, row, card, sc(fluent::CORNER));
                 let glyph = match d.kind {
                     crate::wireless::Kind::Headset => "\u{E7F6}",
                     crate::wireless::Kind::Mouse => "\u{E962}",
@@ -3324,10 +3324,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 SelectObject(dc, f_small);
                 text(dc, &d.name, r(52, top + 5, w - 96, top + 24), pal().text, DT_LEFT | DT_END_ELLIPSIS);
                 let bar = r(52, top + 30, w - 88, top + 38);
-                fill(dc, bar, mix(card, pal().text, 0.12), sc(4));
+                fill(dc, bar, mix(card, pal().text, 0.12), sc(fluent::CORNER_SMALL));
                 let col = if d.charging { GOOD } else if d.pct <= 15 { BAD } else if d.pct <= 40 { rgb(255, 185, 0) } else { pal().accent };
                 let fw = ((bar.right - bar.left) * d.pct / 100).max(sc(1));
-                fill(dc, RECT { right: bar.left + fw, ..bar }, col, sc(4));
+                fill(dc, RECT { right: bar.left + fw, ..bar }, col, sc(fluent::CORNER_SMALL));
                 SelectObject(dc, f_semi);
                 let p = format!("{}%", d.pct);
                 text(dc, &p, r(w - 84, top + 6, w - 38, top + 26), pal().text, DT_RIGHT);
@@ -3369,7 +3369,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let cell = r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
                 let today = now.wYear as i32 == y && now.wMonth as i32 == m && now.wDay as i32 == d;
                 if today {
-                    fill(dc, cell, pal().accent, sc(18));
+                    fill(dc, cell, pal().accent, sc(fluent::CORNER));
                 }
                 text(dc, &d.to_string(), cell, if today { pal().bg } else { pal().text }, DT_CENTER);
             }
@@ -3381,18 +3381,18 @@ unsafe fn paint(hw: HWND, k: Kind) {
             match list.as_deref() {
                 Some([_, ..]) => {
                     let clear = r(w - 110, CAL_H + 6, w - 16, CAL_H + 34);
-                    g(Act::NoteClear, clear, pal().bg, pal().hover, sc(8));
+                    g(Act::NoteClear, clear, pal().bg, pal().hover, sc(fluent::CORNER));
                     SelectObject(dc, f_small);
                     text(dc, t!("Очистить", "Clear all", ja: "すべて消去", pt: "Limpar tudo", zh: "全部清除"), clear, pal().dim, DT_CENTER);
                     for (i, n) in list.iter().flatten().take(crate::notif::ROWS).enumerate() {
                         let top = CAL_H + 40 + 56 * i as i32;
-                        g(Act::NoteOpen(n.id), r(14, top, w - 14, top + 50), card, mix(card, pal().text, 0.06), sc(10));
+                        g(Act::NoteOpen(n.id), r(14, top, w - 14, top + 50), card, fluent::hover(card, pal().text), sc(fluent::CORNER));
                         SelectObject(dc, f_label);
                         text(dc, &n.app, r(24, top + 6, w - 56, top + 24), pal().text, DT_LEFT);
                         SelectObject(dc, f_small);
                         text(dc, &n.text, r(24, top + 26, w - 56, top + 44), pal().dim, DT_LEFT);
                         let x = note_x(w, i as i32);
-                        g(Act::Note(n.id), x, card, mix(card, pal().text, 0.12), sc(14));
+                        g(Act::Note(n.id), x, card, fluent::hover(card, pal().text), sc(fluent::CORNER_SMALL));
                         SelectObject(dc, f_gs);
                         text(dc, "\u{E711}", x, pal().dim, DT_CENTER);
                     }
@@ -3450,8 +3450,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let name = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone()).unwrap_or_default());
                 SelectObject(dc, f_txt);
                 text(dc, &tf!("Пароль для «{name}»", "Password for “{name}”", ja: "「{name}」のパスワード", pt: "Senha de “{name}”", zh: "“{name}”的密码"), r(18, 62, w - 18, 84), pal().text, DT_LEFT);
-                fill(dc, r(16, 90, w - 16, 128), pal().accent, sc(10));
-                fill(dc, r(18, 92, w - 18, 126), card, sc(8));
+                fill(dc, r(16, 90, w - 16, 128), pal().accent, sc(fluent::CORNER));
+                fill(dc, r(18, 92, w - 18, 126), card, sc(fluent::CORNER));
                 let dots = "•".repeat(p.chars().count());
                 text(dc, &dots, r(30, 90, w - 30, 128), pal().text, DT_LEFT);
                 // a blinking caret after the dots
@@ -3483,24 +3483,24 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     // the connected network on its own card, the others together on one, split by hairlines
                     let others: Vec<usize> = (0..nets.len()).filter(|&i| !nets[i].connected).collect();
                     if let (Some(&a), Some(&b)) = (others.first(), others.last()) {
-                        surface(dc, r(12, rows[a].0, w - 12, rows[b].1), card, sc(14));
+                        surface(dc, r(12, rows[a].0, w - 12, rows[b].1), card, sc(fluent::CORNER));
                     }
                     for (i, n) in nets.iter().enumerate() {
                         let rc = rs[i].0;
                         // rows fade in one after another when the panel opens
-                        let t = ease(((age - 40.0 * i as f32) / 220.0).clamp(0.0, 1.0));
+                        let t = ease_decel(((age - 16.0 * i as f32) / fluent::SLOW as f32).clamp(0.0, 1.0));
                         if t < 1.0 {
                             BUSY.set(true);
                         }
                         let ink = |c: u32| mix(card, c, t);
                         let busy = joining.as_deref() == Some(n.ssid.as_str());
                         if n.connected {
-                            surface(dc, rc, card, sc(14));
+                            surface(dc, rc, card, sc(fluent::CORNER));
                         } else if others.last() != Some(&i) {
                             fill(dc, RECT { left: rc.left + sc(48), top: rc.bottom - 1, right: rc.right - sc(14), bottom: rc.bottom }, mix(card, pal().text, 0.08), 0);
                         }
                         let open = hot(Act::Net(i)) || (n.connected && hot(Act::NetOff));
-                        g(Act::Net(i), RECT { left: rc.left + sc(4), top: rc.top + sc(4), right: rc.right - sc(4), bottom: rc.bottom - sc(4) }, card, mix(card, pal().text, 0.045), sc(10));
+                        g(Act::Net(i), RECT { left: rc.left + sc(4), top: rc.top + sc(4), right: rc.right - sc(4), bottom: rc.bottom - sc(4) }, card, fluent::hover(card, pal().text), sc(fluent::CORNER));
                         // signal arcs; while joining they sweep up one after another
                         let lit = if busy { BUSY.set(true); (now / 230 % 4) as i32 } else { arcs_lit(n.q) };
                         let online = !matches!(state, Link::NoInternet(_));
@@ -3568,33 +3568,33 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 });
             }
             if let Some(&(lr, la)) = rs.iter().find(|(_, a)| matches!(a, Act::Settings(_))) {
-                g(la, lr, pal().bg, mix(pal().bg, pal().text, 0.05), sc(10));
+                g(la, lr, pal().bg, fluent::hover(pal().bg, pal().text), sc(fluent::CORNER));
                 SelectObject(dc, f_txt);
                 text(dc, t!("Параметры сети", "Network settings", ja: "ネットワーク設定", pt: "Configurações de rede", zh: "网络设置"), RECT { left: lr.left + sc(8), ..lr }, pal().accent, DT_LEFT);
                 SelectObject(dc, f_gs);
                 text(dc, "\u{E76C}", RECT { left: lr.right - sc(34), ..lr }, pal().dim, DT_CENTER); // chevron right
             }
             if let Some(&(vr, va)) = rs.iter().find(|(_, a)| matches!(a, Act::Settings("ms-settings:network-vpn"))) {
-                g(va, vr, pal().bg, mix(pal().bg, pal().text, 0.05), sc(10));
+                g(va, vr, pal().bg, fluent::hover(pal().bg, pal().text), sc(fluent::CORNER));
                 SelectObject(dc, f_txt);
                 text(dc, "VPN", vr, pal().accent, DT_CENTER);
             }
             // the right-click menu unfolds downward from where it was opened
             if let Some((ssid, mx, my, t0)) = CTX.with_borrow(|c| c.clone()) {
                 let items = ctx_items(&ssid);
-                let t = ease((now_ms().saturating_sub(t0) as f32 / 150.0).min(1.0));
+                let t = ease_decel((now_ms().saturating_sub(t0) as f32 / fluent::NORMAL as f32).min(1.0));
                 if t < 1.0 {
                     BUSY.set(true);
                 }
                 let full = sc(12 + CTX_ROW * items.len() as i32);
                 let mr = RECT { left: mx, top: my, right: mx + sc(CTX_W), bottom: my + (full as f32 * (0.4 + 0.6 * t)) as i32 };
-                fill(dc, RECT { left: mr.left - 1, top: mr.top + sc(2), right: mr.right + 1, bottom: mr.bottom + sc(4) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(14));
-                surface(dc, mr, card, sc(12));
+                fill(dc, RECT { left: mr.left - 1, top: mr.top + sc(2), right: mr.right + 1, bottom: mr.bottom + sc(4) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(fluent::CORNER));
+                surface(dc, mr, card, sc(fluent::CORNER));
                 for ((ir, a), (label, what)) in ctx_rects().iter().zip(&items) {
                     if ir.bottom > mr.bottom - sc(4) {
                         break; // still unfolding
                     }
-                    g(*a, *ir, card, if *what == 2 { mix(card, BAD, 0.12) } else { mix(card, pal().text, 0.06) }, sc(8));
+                    g(*a, *ir, card, if *what == 2 { mix(card, BAD, 0.12) } else { fluent::hover(card, pal().text) }, sc(fluent::CORNER));
                     SelectObject(dc, f_txt);
                     text(dc, label, RECT { left: ir.left + sc(12), ..*ir }, if *what == 2 { BAD } else { pal().text }, DT_LEFT);
                 }
@@ -3606,7 +3606,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             MHEAD.with_borrow(|hd| {
                 if let Some((ic, glyph, title, sub)) = hd {
                     let tile = r(14, 12, 48, 46);
-                    fill(dc, tile, mix(pal().bg, pal().accent, 0.16), sc(10));
+                    fill(dc, tile, mix(pal().bg, pal().accent, 0.16), sc(fluent::CORNER));
                     if !ic.is_null() {
                         DrawIconEx(dc, tile.left + sc(5), tile.top + sc(5), *ic, sc(24), sc(24), 0, null_mut(), DI_NORMAL);
                     } else {
@@ -3629,7 +3629,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         fill(dc, RECT { left: rc.left + sc(6), top: rc.top - sc(5), right: rc.right - sc(6), bottom: rc.top - sc(5) + 1 }, pal().line, 0);
                     }
                     let col = if it.danger { BAD } else { pal().text };
-                    g(*a, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, sc(8));
+                    g(*a, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, sc(fluent::CORNER));
                     // plain text rows: a window's own icon is the only picture; the current choice gets an accent dot
                     let mut lx = rc.left + sc(14);
                     if !it.icon.is_null() {
@@ -3653,14 +3653,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
         }
         Kind::Start => {
             let accent = crate::start_ui::accent(&appearance_cfg());
-            fill_gradient(dc, inset(cr, 1), mix(pal().bg, pal().text, 0.06), mix(pal().bg, 0u32, 0.16), sc(7));
-            let bg_top = mix(pal().bg, pal().text, 0.06);
+            fill_gradient(dc, inset(cr, fluent::HAIRLINE), mix(pal().bg, pal().text, fluent::HOVER), mix(pal().bg, 0u32, 0.16), sc(fluent::CORNER - 1));
+            let bg_top = mix(pal().bg, pal().text, fluent::HOVER);
             let bg_bot = mix(pal().bg, 0u32, 0.16);
             // PecoFence glass sheen: rim_top at 16% fading out by mid-height (static, gives the plate depth)
             let sheen_b = cr.top + ((cr.bottom - cr.top) as f32 * 0.52) as i32;
-            fade_v(dc, RECT { left: cr.left + 2, top: cr.top + 2, right: cr.right - 2, bottom: sheen_b }, rgb(255, 255, 255), 40, 0);
+            fade_v(dc, RECT { left: cr.left + 2, top: cr.top + 2, right: cr.right - 2, bottom: sheen_b }, rgb(255, 255, 255), (fluent::SHEEN * 255.0) as u32, 0);
             let surf = mix(bg_top, pal().text, 0.055); // soft tile surface (pinned tiles, search field)
-            let hov = mix(bg_top, pal().text, 0.065); // Fluent subtle hover: white 6% (PecoFence subtle_hover)
+            let hov = fluent::hover(bg_top, pal().text); // Fluent subtle hover: white 6% (PecoFence subtle_hover)
             let bg_at = |y: i32| {
                 let fr = ((y - cr.top) as f32 / (cr.bottom - cr.top).max(1) as f32).clamp(0.0, 1.0);
                 mix(bg_top, bg_bot, fr)
@@ -3716,7 +3716,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 to = target;
                 t0 = now;
                 let dist_px = (to - from).abs() * m.list_row_h as f32 * SCALE.get();
-                dur = (dist_px * 5.0).clamp(50.0, 1000.0) as u64;
+                dur = fluent::scroll_ms(dist_px);
             }
             let cur = if dur == 0 || (to - from).abs() < 0.001 {
                 target
@@ -3730,7 +3730,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SCROLL_A.set(cur);
             SCROLL_TW.set((from, to, t0, dur, cur));
             // view switch: the list rows slide in from the right
-            let vk = ease_decel((now.saturating_sub(VIEW_T0.get()) as f32 / 167.0).clamp(0.0, 1.0));
+            let vk = ease_decel((now.saturating_sub(VIEW_T0.get()) as f32 / fluent::NORMAL as f32).clamp(0.0, 1.0));
             if vk < 1.0 {
                 BUSY.set(true);
             }
@@ -3836,7 +3836,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let mut rc_adj: RECT = *rc;
                         if i < pins {
                             // the pinned tiles slide in one after another while the panel opens
-                            let e = ease_decel((((now.saturating_sub(START_T0.get())) as f32 - 16.0 * i as f32) / 250.0).clamp(0.0, 1.0));
+                            let e = ease_decel((((now.saturating_sub(START_T0.get())) as f32 - 16.0 * i as f32) / fluent::SLOW as f32).clamp(0.0, 1.0));
                             if e < 1.0 {
                                 BUSY.set(true);
                             }
@@ -3857,11 +3857,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let row_bg = bg_at((rc.top + rc.bottom) / 2);
                         if pulse > 0.0 || row_sel {
                             BUSY.set(BUSY.get() || pulse > 0.0);
-                            fill(dc, *rc, mix(if row_sel { mix(pal().bg, pal().accent, 0.20) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
+                            fill(dc, *rc, mix(if row_sel { fluent::selection(pal().bg, pal().accent) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(fluent::CORNER));
                         }
-                        g(*a, *rc, if row_sel { mix(pal().bg, pal().accent, 0.20) } else { row_bg }, if row_sel { mix(hov, pal().accent, 0.20) } else { hov }, if i < pins { sc(10) } else { sc(8) });
+                        g(*a, *rc, if row_sel { fluent::selection(pal().bg, pal().accent) } else { row_bg }, if row_sel { mix(hov, pal().accent, fluent::SELECTION) } else { hov }, if i < pins { sc(fluent::CORNER + 2) } else { sc(fluent::CORNER) });
                         if row_sel {
-                            let b = mix(pal().bg, pal().accent, 0.40);
+                            let b = fluent::selection_stroke(pal().bg, pal().accent);
                             fill(dc, RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + 1 }, b, 0);
                             fill(dc, RECT { left: rc.left, top: rc.bottom - 1, right: rc.right, bottom: rc.bottom }, b, 0);
                             fill(dc, RECT { left: rc.right - 1, top: rc.top, right: rc.right, bottom: rc.bottom }, b, 0);
@@ -3998,7 +3998,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         if clipped { RestoreDC(dc, saved); }
                     }
                     Act::Folder(j) => {
-                        let e = ease_decel((((now.saturating_sub(START_T0.get())) as f32 - 16.0 * (pins + j) as f32) / 250.0).clamp(0.0, 1.0));
+                        let e = ease_decel((((now.saturating_sub(START_T0.get())) as f32 - 16.0 * (pins + j) as f32) / fluent::SLOW as f32).clamp(0.0, 1.0));
                         if e < 1.0 {
                             BUSY.set(true);
                         }
@@ -4149,12 +4149,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             if QUERY.with_borrow(|q| q.is_empty()) && LETTER_GRID.get() {
                 let (letters, cols, cell, card_rect) = letter_grid(w, h);
-                surface(dc, card_rect, card, sc(16));
+                surface(dc, card_rect, card, sc(fluent::CORNER));
                 SelectObject(dc, f_txt);
                 for (i, &c) in letters.iter().enumerate() {
                     let rc = letter_cell(card_rect, i, cols, cell);
                     if hot(Act::Letter(c)) {
-                        fill(dc, rc, mix(card, pal().accent, 0.2), sc(8));
+                        fill(dc, rc, mix(card, pal().accent, 0.2), sc(fluent::CORNER));
                     }
                     text(dc, &c.to_string(), rc, pal().text, DT_CENTER | DT_VCENTER);
                 }
@@ -4163,7 +4163,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             if let Some(j) = FOLDER_VIEW.get() {
                 let (fname, apps) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())).unwrap_or_default();
                 let (mut card, mut cells) = folder_view_layout(w, h, apps.len());
-                let e = ease_decel((now_ms().saturating_sub(FOLDER_T0.get()) as f32 / 167.0).clamp(0.0, 1.0));
+                let e = ease_decel((now_ms().saturating_sub(FOLDER_T0.get()) as f32 / fluent::NORMAL as f32).clamp(0.0, 1.0));
                 let dy = ((1.0 - e) * sc(8) as f32) as i32;
                 if e < 1.0 {
                     BUSY.set(true);
@@ -4174,8 +4174,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     c.top += dy;
                     c.bottom += dy;
                 }
-                fill(dc, card, pal().line, sc(18));
-                fill(dc, inset(card, sc(1)), mix(pal().bg, pal().text, 0.06), sc(17));
+                fill(dc, card, pal().line, sc(fluent::CORNER));
+                fill(dc, inset(card, sc(1)), mix(pal().bg, pal().text, fluent::HOVER), sc(fluent::CORNER - 1));
                 let renaming = RENAME.with_borrow(|r| r.as_ref().filter(|(rj, _)| *rj == j).map(|(_, b)| b.clone()));
                 SelectObject(dc, f_title);
                 if let Some(buf) = renaming.as_ref() {
@@ -4191,7 +4191,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
                 for (i, rc) in cells.iter().enumerate() {
                     let Some(app_path) = apps.get(i) else { continue };
-                    g(Act::FolderViewApp(i), *rc, mix(pal().bg, pal().text, 0.06), pal().hover, sc(10));
+                    g(Act::FolderViewApp(i), *rc, mix(pal().bg, pal().text, fluent::HOVER), pal().hover, sc(fluent::CORNER));
                     let sz = sc(32);
                     let ix = rc.left + (rc.right - rc.left - sz) / 2;
                     let ic = start_icon(&wide(app_path), sz);
@@ -4211,7 +4211,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let sctx = SCTX.with_borrow(|c| c.as_ref().map(|c| (c.x, c.y, c.t0, c.items.iter().map(|it| (it.label.clone(), it.on, it.danger, it.sep)).collect::<Vec<_>>())));
             if let Some((x0, y0, t0, items)) = sctx {
-                let e = ease_decel((now_ms().saturating_sub(t0) as f32 / 167.0).clamp(0.0, 1.0));
+                let e = ease_decel((now_ms().saturating_sub(t0) as f32 / fluent::NORMAL as f32).clamp(0.0, 1.0));
                 let dy = ((1.0 - e) * sc(8) as f32) as i32;
                 if e < 1.0 {
                     BUSY.set(true);
@@ -4220,8 +4220,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let mut mh = sc(SCTX_PAD * 2);
                 for (_, _, _, sep) in &items { mh += if *sep { sc(SCTX_SEP) } else { sc(SCTX_ROW) }; }
                 let card = RECT { left: x0, top: y0, right: x0 + sc(SCTX_W), bottom: y0 + mh };
-                fill(dc, card, pal().line, sc(14));
-                fill(dc, inset(card, sc(1)), mix(pal().bg, pal().text, 0.05), sc(13));
+                fill(dc, card, pal().line, sc(fluent::CORNER));
+                fill(dc, inset(card, sc(1)), mix(pal().bg, pal().text, 0.05), sc(fluent::CORNER - 1));
                 let mut cy = y0 + sc(SCTX_PAD);
                 for (i, (label, on, danger, sep)) in items.iter().enumerate() {
                     let rh = if *sep { sc(SCTX_SEP) } else { sc(SCTX_ROW) };
@@ -4229,7 +4229,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     if *sep {
                         fill(dc, RECT { left: rc.left + sc(6), top: rc.top + sc(4), right: rc.right - sc(6), bottom: rc.top + sc(4) + 1 }, pal().line, 0);
                     } else {
-                        g(Act::SCtx(i), rc, mix(pal().bg, pal().text, 0.05), hov, sc(8));
+                        g(Act::SCtx(i), rc, mix(pal().bg, pal().text, 0.05), hov, sc(fluent::CORNER));
                         SelectObject(dc, f_txt);
                         let col = if *danger { BAD } else if *on { accent } else { pal().text };
                         text(dc, label, RECT { left: rc.left + sc(10), right: rc.right - sc(24), ..rc }, col, DT_LEFT);

@@ -39,6 +39,9 @@ pub const DANGER_HOVER: f32 = 0.22;
 /// The hint column of a menu row.
 pub const HINT: f32 = 0.25;
 
+/// The scroll indicator thumb over the plate colour.
+pub const THUMB: f32 = 0.25;
+
 /// Static sheen over the plate: white 16% at the top, gone by mid-height.
 pub const SHEEN: f32 = 0.16;
 /// Subtle hover (PecoFence `subtle_hover`, white 5.9% on dark).

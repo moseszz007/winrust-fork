@@ -4125,6 +4125,17 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 if pins + s + (rows as usize) < f.len() {
                     fade_v(dc, RECT { left: sc(12), top: lb_p - sc(26), right: sc(w - 12), bottom: lb_p }, bg_at(lb_p), 0, 255);
                 }
+                // the WinUI scroll indicator: a thin thumb in the right margin, only when the list has more rows than fit
+                let total = f.len().saturating_sub(pins) as f32;
+                let vis = rows.max(1) as f32;
+                if total > vis {
+                    let lane = sc(4);
+                    let h_lane = (lb_p - ly_p).max(sc(28));
+                    let th = ((vis / total) * h_lane as f32).round().max(sc(28) as f32) as i32;
+                    let frac = (SCROLL_A.get() / (total - vis).max(1.0)).clamp(0.0, 1.0);
+                    let top = ly_p + ((h_lane - th) as f32 * frac) as i32;
+                    fill(dc, RECT { left: sc(w - 12) - lane, top, right: sc(w - 12), bottom: top + th }, mix(bg_at(top + th / 2), pal().text, fluent::THUMB), sc(fluent::CORNER_SMALL));
+                }
             }
             let shortcuts = shortcut_list();
             for (i, s) in shortcuts.iter().enumerate() {
@@ -4502,7 +4513,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_KEYDOWN if k == Kind::Start && (wp == VK_DOWN as usize || wp == VK_UP as usize) => {
             // arrows move the row Enter opens; letter headers are skipped; the list scrolls to keep it in view
-            let n = filtered().len();
+            let f = filtered();
+            let n = f.len();
             if n > 0 {
                 let cur = SEL.get();
                 let mut s = if wp == VK_DOWN as usize {
@@ -4512,7 +4524,6 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 } else {
                     cur.saturating_sub(1)
                 };
-                let f = filtered();
                 s = skip_headers(&f, s, if wp == VK_DOWN as usize { 1 } else { -1 });
                 SEL.set(s);
                 KNAV.set(true);
@@ -4529,9 +4540,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_KEYDOWN if k == Kind::Start && (wp == VK_HOME as usize || wp == VK_END as usize || wp == VK_PRIOR as usize || wp == VK_NEXT as usize) => {
             // Home/End/PageUp/PageDown jump through the list; headers are skipped like with the arrows
-            let n = filtered().len();
+            let f = filtered();
+            let n = f.len();
             if n > 0 {
-                let f = filtered();
                 let (sw, sh) = size(Kind::Start);
                 let StartLayout { pins, rows, .. } = start_layout(&f, sw, sh);
                 let cur = SEL.get();

@@ -4151,6 +4151,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     fill(dc, RECT { left: sc(w - 12) - lane, top, right: sc(w - 12), bottom: top + th }, mix(bg_at(top + th / 2), pal().text, fluent::THUMB), sc(fluent::CORNER_SMALL));
                 }
             }
+            // the footer reads as one toolbar: a shallow groove from the profile to the power buttons
+            let groove = r(14, h - 58, w - 12, h - 8);
+            let sink = if style().light() { pal().bg } else { 0u32 };
+            fill(dc, groove, mix(bg_at(groove.top), sink, if style().light() { 0.05 } else { 0.14 }), sc(fluent::CORNER + 2));
+            fill(dc, RECT { left: groove.left + sc(10), top: groove.top, right: groove.right - sc(10), bottom: groove.top + fluent::HAIRLINE }, mix(bg_at(groove.top), pal().text, fluent::SURFACE), 0);
             let shortcuts = shortcut_list();
             for (i, s) in shortcuts.iter().enumerate() {
                 let rc = r(shortcut_x(w) + 38 * i as i32, h - 52, shortcut_x(w) + 38 * i as i32 + 34, h - 12);
@@ -4184,7 +4189,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             };
             if prof.show || !note.is_empty() || CONFIRM.get() > 0 {
                 let av = RECT { left: sc(20), top: h - sc(47), right: sc(50), bottom: h - sc(17) };
-                fill(dc, av, mix(pal().bg, pal().text, 0.14), sc(30));
+                fill(dc, av, mix(bg_at(av.bottom), pal().text, 0.10), sc(30));
                 SelectObject(dc, f_glyph);
                 text(dc, "\u{E77B}", av, pal().text, DT_CENTER | DT_VCENTER);
                 SelectObject(dc, f_txt);

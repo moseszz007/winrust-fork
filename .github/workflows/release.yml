@@ -1,0 +1,79 @@
+# Builds a Windows release on version tags and publishes GitHub release assets.
+name: release
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    # a step's own `if` cannot see its `env`, so the key is read at job level
+    env:
+      UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            plugins/rust-search
+      - name: Build all (plugins, payload, installer)
+        run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+      - name: Build winrust-sign
+        run: cargo build --release -p winrust-sign
+      - name: Write the signing key
+        if: ${{ env.UPDATE_SIGNING_KEY != '' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:USERPROFILE\.winrust" | Out-Null
+          Set-Content -Path "$env:USERPROFILE\.winrust\update-signing.key" -Value $env:UPDATE_SIGNING_KEY -NoNewline
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+      - name: Manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ github.ref_name }}"
+          $exe = Join-Path $PWD 'target\release\plugin-launcher.exe'
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          $manifestPath = Join-Path $PWD 'target\release\manifest.txt'
+          $lines = @(
+            'winrust-manifest 1',
+            "version $tag",
+            "$hash WinRust.exe"
+          )
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllLines($manifestPath, $lines, $utf8NoBom)
+          Write-Host "Created: $manifestPath"
+          $keyPath = Join-Path $env:USERPROFILE '.winrust\update-signing.key'
+          $sigPath = Join-Path $PWD 'target\release\manifest.sig'
+          if (Test-Path $keyPath) {
+            & (Join-Path $PWD 'target\release\winrust-sign.exe') sign $manifestPath $sigPath
+            if ($LASTEXITCODE) { throw 'winrust-sign failed' }
+            Write-Host "Created: $sigPath"
+          } else {
+            Write-Host "Signing key not found; skipping manifest.sig"
+          }
+      - name: Release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ github.ref_name }}"
+          $repo = $env:GITHUB_REPOSITORY
+          $exe = 'target/release/plugin-launcher.exe'
+          $manifest = 'target/release/manifest.txt'
+          $sig = 'target/release/manifest.sig'
+          $assets = @("$exe#WinRust.exe")
+          if (Test-Path $manifest) { $assets += $manifest }
+          if (Test-Path $sig) { $assets += $sig }
+          $args = @('release', 'create', $tag, '--repo', $repo, '--title', "WinRust $tag", '--generate-notes') + $assets
+          gh @args
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

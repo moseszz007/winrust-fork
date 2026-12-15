@@ -1,0 +1,30 @@
+# Runs clippy checks on pushes to main and pull requests.
+name: clippy
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  clippy:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            plugins/rust-search
+      - name: Install clippy
+        run: rustup component add clippy
+      - name: Clippy (winrust-common, strict)
+        run: cargo clippy -p winrust-common --all-targets -- -D warnings
+      - name: Build plugins and refresh payload (for build.rs)
+        run: powershell -ExecutionPolicy Bypass -File scripts\build-plugins.ps1
+      - name: Clippy (workspace, informational)
+        run: cargo clippy --workspace --all-targets
+        continue-on-error: true
+      - name: Clippy (plugins/rust-search, informational)
+        run: cargo clippy --all-targets
+        working-directory: plugins\rust-search
+        continue-on-error: true

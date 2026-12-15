@@ -1,6 +1,7 @@
 //! topbar: window cards with live DWM previews: the Alt+Tab grid and the previews above an app button (#92).
 //! (split out of main.rs; shares its items through `super::*`)
 use super::*;
+use winrust_common::fluent;
 use windows_sys::Win32::{
     Foundation::SIZE,
     Graphics::Dwm::{DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties},
@@ -240,7 +241,7 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
     match msg {
         WM_PAINT => PV.with_borrow(|(w, r, ids, sel)| paint(hwnd, w, r, ids, *sel)),
         WM_TIMER if wp == 2 => {
-            let t = (now_ms().saturating_sub(PV_T0.get()) as f32 / 120.0).min(1.0);
+            let t = if winrust_common::style::motion_ok() { (now_ms().saturating_sub(PV_T0.get()) as f32 / fluent::NORMAL as f32).min(1.0) } else { 1.0 };
             SetLayeredWindowAttributes(hwnd, 0, (t * t * (3.0 - 2.0 * t) * 255.0) as u8, LWA_ALPHA);
             if t >= 1.0 {
                 KillTimer(hwnd, 2);

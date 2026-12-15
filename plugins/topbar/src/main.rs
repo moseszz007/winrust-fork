@@ -461,7 +461,7 @@ unsafe fn tf_slide(e: f32) -> i32 {
 /// Opening progress 0..1 of the tray flyout, eased, and of its icon `n` (each one starts 16 ms after the previous).
 unsafe fn tf_progress(n: i32) -> f32 {
     let age = now_ms().saturating_sub(TF_ANIM.get().0) as f32;
-    ease_decel(((age - 16.0 * n as f32) / fluent::SLOW as f32).clamp(0.0, 1.0))
+    if winrust_common::style::motion_ok() { ease_decel(((age - 16.0 * n as f32) / fluent::SLOW as f32).clamp(0.0, 1.0)) } else { 1.0 }
 }
 
 unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -863,7 +863,7 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let at = || SW_CARDS.with_borrow(|(r, _)| thumbs::card_at(r, x, y));
     match msg {
         WM_TIMER if wp == 2 => {
-            let t = (now_ms().saturating_sub(SW_T0.get()) as f32 / fluent::NORMAL as f32).min(1.0);
+            let t = if winrust_common::style::motion_ok() { (now_ms().saturating_sub(SW_T0.get()) as f32 / fluent::NORMAL as f32).min(1.0) } else { 1.0 };
             SetLayeredWindowAttributes(hwnd, 0, (ease_decel(t) * 255.0) as u8, LWA_ALPHA);
             if t >= 1.0 {
                 KillTimer(hwnd, 2);
@@ -2783,7 +2783,11 @@ unsafe fn hv(key: i32, on: bool) -> f32 {
         let e = m.entry(key).or_insert((0.0, now));
         let dt = now.saturating_sub(e.1).min(50) as f32; // a long pause must not make the first frame jump
         e.1 = now;
-        e.0 = if e.0 < target { (e.0 + dt / fluent::FAST as f32).min(target) } else { (e.0 - dt / fluent::FAST as f32).max(target) }; // Fluent FAST: 83 ms hover fades
+        e.0 = if winrust_common::style::motion_ok() {
+            if e.0 < target { (e.0 + dt / fluent::FAST as f32).min(target) } else { (e.0 - dt / fluent::FAST as f32).max(target) }
+        } else {
+            target // the system asked for no animation: the highlight is simply there
+        };
         e.0
     });
     if v != target {
@@ -2812,6 +2816,9 @@ unsafe fn press(key: i32) {
 
 /// 1.0 right after the click, easing to 0 over 333 ms (keeps the painter running meanwhile).
 unsafe fn press_t(key: i32) -> f32 {
+    if !winrust_common::style::motion_ok() {
+        return 0.0;
+    }
     let (k, t0) = PRESS.get();
     let t = now_ms().saturating_sub(t0) as f32 / fluent::SLOWER as f32;
     if k != key || t >= 1.0 {
@@ -2838,7 +2845,7 @@ unsafe fn bar_step(hwnd: HWND) {
     let now = now_ms();
     let dt = now.saturating_sub(BAR_T.replace(now)).min(50) as f32;
     let p = BAR_P.get();
-    let p = if p < target { (p + dt / fluent::SLOWER as f32).min(target) } else { (p - dt / fluent::NORMAL as f32).max(target) };
+    let p = if !winrust_common::style::motion_ok() { target } else if p < target { (p + dt / fluent::SLOWER as f32).min(target) } else { (p - dt / fluent::NORMAL as f32).max(target) };
     BAR_P.set(p);
     SetLayeredWindowAttributes(hwnd, 0, (ease(p) * 255.0) as u8, LWA_ALPHA);
     let shown = p > 0.0 && IsWindowVisible(hwnd) == 0;

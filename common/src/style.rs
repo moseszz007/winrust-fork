@@ -522,6 +522,28 @@ pub fn on_accent() -> u32 {
     if style().light() || style() == Style::Ruby { rgb(255, 255, 255) } else { pal().bg }
 }
 
+/// Whether Windows allows animation (Settings, Accessibility, Visual effects, "Animation effects"). Read at most once a
+/// second: the flyouts ask on every painted frame, and the user can change it while our programs run.
+pub fn motion_ok() -> bool {
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+    use windows_sys::Win32::{
+        System::SystemInformation::GetTickCount64,
+        UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW},
+    };
+    static UNTIL: AtomicU64 = AtomicU64::new(0);
+    static VALUE: AtomicU8 = AtomicU8::new(1);
+    let now = unsafe { GetTickCount64() };
+    if now < UNTIL.load(Relaxed) {
+        return VALUE.load(Relaxed) != 0;
+    }
+    UNTIL.store(now + 1000, Relaxed);
+    let mut on: i32 = 1;
+    let asked = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut _ as *mut _, 0) } != 0;
+    let v = !asked || on != 0; // a system that will not answer keeps the animations as they are
+    VALUE.store(v as u8, Relaxed);
+    v
+}
+
 /// `a` moved toward `b` by `t` (0..1), per channel.
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |s: u32| {
@@ -735,6 +757,12 @@ mod tests {
         assert_eq!(valid_icon_size(100), Some(100));
         assert_eq!(valid_icon_size(55), None);
         assert_eq!(valid_icon_size(0), None);
+    }
+
+    #[test]
+    fn motion_ok_is_stable_inside_its_cache_window() {
+        let a = motion_ok();
+        assert_eq!(a, motion_ok());
     }
 }
 

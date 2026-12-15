@@ -2149,6 +2149,10 @@ unsafe fn anim_step(hw: HWND) {
     let now = now_ms();
     let (g, gt0, gpos) = GHOST.get();
     if hw == g {
+        if !winrust_common::style::motion_ok() {
+            kill_ghost();
+            return;
+        }
         let t = (now.saturating_sub(gt0) as f32 / fluent::NORMAL as f32).min(1.0);
         let q = t * t;
         SetLayeredWindowAttributes(hw, 0, ((1.0 - q) * 255.0) as u8, LWA_ALPHA);
@@ -2158,7 +2162,7 @@ unsafe fn anim_step(hw: HWND) {
         }
     } else if hw == FH.get() {
         let t = (now.saturating_sub(T0.get()) as f32 / fluent::SLOW as f32).min(1.0); // Fluent SLOW: 250 ms
-        let p = ease_decel(t); // Fluent decelerate (0,0,0,1)
+        let p = if winrust_common::style::motion_ok() { ease_decel(t) } else { 1.0 };
         let op = if FLY.get() == Some(Kind::Start) {
             let a = appearance_cfg();
             let mut t = a.transparency.clamp(15, 100) as f32 / 100.0;
@@ -3507,7 +3511,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     for (i, n) in nets.iter().enumerate() {
                         let rc = rs[i].0;
                         // rows fade in one after another when the panel opens
-                        let t = ease_decel(((age - 16.0 * i as f32) / fluent::SLOW as f32).clamp(0.0, 1.0));
+                        let t = if winrust_common::style::motion_ok() { ease_decel(((age - 16.0 * i as f32) / fluent::SLOW as f32).clamp(0.0, 1.0)) } else { 1.0 };
                         if t < 1.0 {
                             BUSY.set(true);
                         }
@@ -3601,7 +3605,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             // the right-click menu unfolds downward from where it was opened
             if let Some((ssid, mx, my, t0)) = CTX.with_borrow(|c| c.clone()) {
                 let items = ctx_items(&ssid);
-                let t = ease_decel((now_ms().saturating_sub(t0) as f32 / fluent::NORMAL as f32).min(1.0));
+                let t = if winrust_common::style::motion_ok() { ease_decel((now_ms().saturating_sub(t0) as f32 / fluent::NORMAL as f32).min(1.0)) } else { 1.0 };
                 if t < 1.0 {
                     BUSY.set(true);
                 }
@@ -3735,7 +3739,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 to = target;
                 t0 = now;
                 let dist_px = (to - from).abs() * m.list_row_h as f32 * SCALE.get();
-                dur = if chasing { 0 } else { fluent::scroll_ms(dist_px) };
+                dur = if chasing || !winrust_common::style::motion_ok() { 0 } else { fluent::scroll_ms(dist_px) };
             }
             let cur = if dur == 0 || (to - from).abs() < 0.001 {
                 target
@@ -3749,7 +3753,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SCROLL_A.set(cur);
             SCROLL_TW.set((from, to, t0, dur, cur));
             // view switch: the list rows slide in from the right
-            let vk = ease_decel((now.saturating_sub(VIEW_T0.get()) as f32 / fluent::NORMAL as f32).clamp(0.0, 1.0));
+            let vk = if winrust_common::style::motion_ok() { ease_decel((now.saturating_sub(VIEW_T0.get()) as f32 / fluent::NORMAL as f32).clamp(0.0, 1.0)) } else { 1.0 };
             if vk < 1.0 {
                 BUSY.set(true);
             }
@@ -3854,7 +3858,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let mut rc_adj: RECT = *rc;
                         if i < pins {
                             // the pinned tiles slide in one after another while the panel opens
-                            let e = ease_decel((((now.saturating_sub(START_T0.get())) as f32 - 16.0 * i as f32) / fluent::SLOW as f32).clamp(0.0, 1.0));
+                            let e = if winrust_common::style::motion_ok() { ease_decel((((now.saturating_sub(START_T0.get())) as f32 - 16.0 * i as f32) / fluent::SLOW as f32).clamp(0.0, 1.0)) } else { 1.0 };
                             if e < 1.0 {
                                 BUSY.set(true);
                             }
@@ -4016,7 +4020,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         if clipped { RestoreDC(dc, saved); }
                     }
                     Act::Folder(j) => {
-                        let e = ease_decel((((now.saturating_sub(START_T0.get())) as f32 - 16.0 * (pins + j) as f32) / fluent::SLOW as f32).clamp(0.0, 1.0));
+                        let e = if winrust_common::style::motion_ok() { ease_decel((((now.saturating_sub(START_T0.get())) as f32 - 16.0 * (pins + j) as f32) / fluent::SLOW as f32).clamp(0.0, 1.0)) } else { 1.0 };
                         if e < 1.0 {
                             BUSY.set(true);
                         }
@@ -4181,7 +4185,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             if let Some(j) = FOLDER_VIEW.get() {
                 let (fname, apps) = FOLDERS.lock().unwrap().get(j).map(|f| (f.name.clone(), f.apps.clone())).unwrap_or_default();
                 let (mut card, mut cells) = folder_view_layout(w, h, apps.len());
-                let e = ease_decel((now_ms().saturating_sub(FOLDER_T0.get()) as f32 / fluent::NORMAL as f32).clamp(0.0, 1.0));
+                let e = if winrust_common::style::motion_ok() { ease_decel((now_ms().saturating_sub(FOLDER_T0.get()) as f32 / fluent::NORMAL as f32).clamp(0.0, 1.0)) } else { 1.0 };
                 let dy = ((1.0 - e) * sc(8) as f32) as i32;
                 if e < 1.0 {
                     BUSY.set(true);
@@ -4229,7 +4233,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let sctx = SCTX.with_borrow(|c| c.as_ref().map(|c| (c.x, c.y, c.t0, c.items.iter().map(|it| (it.label.clone(), it.on, it.danger, it.sep)).collect::<Vec<_>>())));
             if let Some((x0, y0, t0, items)) = sctx {
-                let e = ease_decel((now_ms().saturating_sub(t0) as f32 / fluent::NORMAL as f32).clamp(0.0, 1.0));
+                let e = if winrust_common::style::motion_ok() { ease_decel((now_ms().saturating_sub(t0) as f32 / fluent::NORMAL as f32).clamp(0.0, 1.0)) } else { 1.0 };
                 let dy = ((1.0 - e) * sc(8) as f32) as i32;
                 if e < 1.0 {
                     BUSY.set(true);

@@ -325,14 +325,31 @@ fn normal_pal() -> &'static Pal {
             return p;
         }
     let base = PALS[0];
-    let p: &'static Pal = Box::leak(Box::new(Pal { bg: base.bg, line: base.line, hover: base.hover, active: base.active, accent, text: base.text, dim: base.dim }));
+    let p: &'static Pal = Box::leak(Box::new(Pal { bg: base.bg, line: base.line, hover: base.hover, active: base.active, accent, text: base.text, dim: readable(base.dim, base.bg, base.text, 3.0) }));
     *c = Some((accent, p));
     p
 }
 
 pub fn pal() -> &'static Pal {
-    let base = if style() == Style::Normal { normal_pal() } else { &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)] };
-    let Some(o) = custom_colors() else { return base };
+    let s = style();
+    let base = if s == Style::Normal { normal_pal() } else { &PALS[ALL.iter().position(|&st| st == s).unwrap_or(0)] };
+    let Some(o) = custom_colors() else {
+        if s == Style::Normal {
+            return base;
+        }
+        // cache adjusted non-normal base
+        static CACHE: std::sync::Mutex<Vec<(usize, &'static Pal)>> = std::sync::Mutex::new(Vec::new());
+        let key = ALL.iter().position(|&st| st == s).unwrap_or(0);
+        let mut v = CACHE.lock().unwrap();
+        if let Some(e) = v.iter().find(|e| e.0 == key) {
+            return e.1;
+        }
+        let mut p = *base;
+        p.dim = readable(p.dim, p.bg, p.text, 3.0);
+        let leaked: &'static Pal = Box::leak(Box::new(p));
+        v.push((key, leaked));
+        return leaked;
+    };
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
     static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
     let key = base as *const Pal as usize;
@@ -340,9 +357,11 @@ pub fn pal() -> &'static Pal {
     if let Some(e) = v.iter().find(|e| e.0 == key && e.1 == o) {
         return e.2;
     }
-    let p: &'static Pal = Box::leak(Box::new(custom_pal(base, o)));
-    v.push((key, o, p));
-    p
+    let mut p = custom_pal(base, o);
+    p.dim = readable(p.dim, p.bg, p.text, 3.0);
+    let leaked: &'static Pal = Box::leak(Box::new(p));
+    v.push((key, o, leaked));
+    leaked
 }
 
 fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
@@ -553,6 +572,41 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     ch(0) | ch(8) << 8 | ch(16) << 16
 }
 
+/// Relative luminance of a COLORREF colour (WCAG 2.1).
+fn lum(c: u32) -> f32 {
+    let ch = |s: u32| {
+        let v = ((c >> s) & 255) as f32 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * ch(0) + 0.7152 * ch(8) + 0.0722 * ch(16)
+}
+
+/// The WCAG contrast ratio between two COLORREF colours (1.0 = identical, 21.0 = black on white).
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let (x, y) = (lum(a), lum(b));
+    let (hi, lo) = if x > y { (x, y) } else { (y, x) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Move `fg` toward `ink` until it has at least `min` contrast against `bg`. A colour that already passes is returned
+/// unchanged; a colour that cannot pass even at `ink` comes back as `ink`. PecoFence keeps secondary text at 4.5:1 and
+/// tertiary text at 3:1, whatever the palette asks for.
+pub fn readable(fg: u32, bg: u32, ink: u32, min: f32) -> u32 {
+    if contrast(fg, bg) >= min {
+        return fg;
+    }
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..12 {
+        let mid = (lo + hi) * 0.5;
+        if contrast(mix(fg, ink, mid), bg) >= min {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    mix(fg, ink, hi)
+}
+
 /// The White road background over `r`: faceted ivory triangles, a few of them traced in gold.
 /// Does nothing in the other styles. Needs GDI+ started (GdiplusStartup) by the program.
 /// # Safety
@@ -757,6 +811,23 @@ mod tests {
         assert_eq!(valid_icon_size(100), Some(100));
         assert_eq!(valid_icon_size(55), None);
         assert_eq!(valid_icon_size(0), None);
+    }
+
+    #[test]
+    fn readable_lifts_text_that_is_too_close_to_the_background() {
+        let bg = rgb(32, 32, 32);
+        let ink = rgb(255, 255, 255);
+        let weak = rgb(40, 40, 40);
+        let fixed = readable(weak, bg, ink, 3.0);
+        assert!(contrast(fixed, bg) >= 2.99, "got {}", contrast(fixed, bg));
+        assert_eq!(readable(ink, bg, ink, 3.0), ink, "a colour that already passes is left alone");
+        assert!(contrast(ink, rgb(0, 0, 0)) > 20.0);
+    }
+
+    #[test]
+    fn the_palette_never_hands_out_unreadable_secondary_text() {
+        let p = pal();
+        assert!(contrast(p.dim, p.bg) >= 2.99, "{} vs {}: {}", p.dim, p.bg, contrast(p.dim, p.bg));
     }
 
     #[test]

@@ -336,9 +336,8 @@ fn view_pills(w: i32, ly: i32) -> [RECT; 3] {
 }
 
 /// The letters available in the A-Z list, the grid's columns, cell size and card rect.
-fn letter_grid(w: i32, h: i32) -> (Vec<char>, i32, i32, RECT) {
-    let f = filtered();
-    let StartLayout { pins, .. } = start_layout(&f, w, h);
+fn letter_grid(f: &[usize], w: i32, h: i32) -> (Vec<char>, i32, i32, RECT) {
+    let StartLayout { pins, .. } = start_layout(f, w, h);
     let apps = APPS.lock().unwrap();
     let mut names: Vec<String> = Vec::new();
     for &ai in f.iter().skip(pins) {
@@ -738,12 +737,15 @@ fn localized_app(name: &str) -> &str {
 
 /// The list with nothing typed: `first` (the pinned apps), then loose apps and folders A to Z; the open folder's apps under it.
 fn grouped(paths: &[String], first: Vec<usize>, _open: &str) -> Vec<usize> {
-    let has_row = |g: &str| paths.iter().any(|p| p.strip_prefix(GROUP) == Some(g));
+    use std::collections::HashSet;
+    // which folders have their own row, and which rows are the pinned head: sets, so this stays linear in the app count
+    let rows: HashSet<&str> = paths.iter().filter_map(|p| p.strip_prefix(GROUP)).collect();
+    let pinned: HashSet<usize> = first.iter().copied().collect();
     let mut v = first;
-    let pinned = v.len();
     // apps only (alphabetical); the Start-menu program folders are a separate view, not rows here
     for i in 0..paths.len() {
-        if v[..pinned].contains(&i) || paths[i].starts_with(GROUP) || paths[i].starts_with(CAT_PREFIX) || paths[i].starts_with(CALC_PREFIX) || paths[i].starts_with(CMD_PREFIX) || group_of(&paths[i]).is_some_and(has_row) {
+        let p = &paths[i];
+        if pinned.contains(&i) || p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || p.starts_with(CALC_PREFIX) || p.starts_with(CMD_PREFIX) || group_of(p).is_some_and(|g| rows.contains(g)) {
             continue;
         }
         v.push(i);
@@ -755,12 +757,20 @@ fn grouped(paths: &[String], first: Vec<usize>, _open: &str) -> Vec<usize> {
 /// Pinned apps stay in the pinned grid, uninstallers stay out, folders are ignored (their apps are classified one by one).
 fn categories_list(apps: &[(String, Vec<u16>)], first: Vec<usize>) -> Vec<usize> {
     use crate::categories::Cat;
+    use std::collections::{HashMap, HashSet};
     let open = OPEN_CAT.lock().unwrap();
     let prefs = cat_prefs();
+    let pinned: HashSet<usize> = first.iter().copied().collect();
+    // the category rows live in the same list: their index by slug is taken once, not by a scan per category
+    let slug_row: HashMap<String, usize> = apps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| wstr(&a.1).strip_prefix(CAT_PREFIX).map(|s| (s.to_string(), i)))
+        .collect();
     let mut by: HashMap<Cat, Vec<usize>> = HashMap::new();
     for (i, (name, path)) in apps.iter().enumerate() {
         let p = wstr(path);
-        if first.contains(&i) || p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || p.starts_with(CALC_PREFIX) || p.starts_with(CMD_PREFIX) || is_noise(name) {
+        if pinned.contains(&i) || p.starts_with(GROUP) || p.starts_with(CAT_PREFIX) || p.starts_with(CALC_PREFIX) || p.starts_with(CMD_PREFIX) || is_noise(name) {
             continue;
         }
         let cat = prefs
@@ -772,11 +782,11 @@ fn categories_list(apps: &[(String, Vec<u16>)], first: Vec<usize>) -> Vec<usize>
     }
     let mut v = first;
     for cat in crate::categories::display_order(&prefs.order, &prefs.hidden) {
-        let Some(ci) = apps.iter().position(|a| wstr(&a.1) == format!("{CAT_PREFIX}{}", cat.slug())) else { continue };
-        let Some(members) = by.remove(&cat) else { continue };
-        if members.is_empty() {
-            continue;
-        }
+        let members = match by.remove(&cat) {
+            Some(m) if !m.is_empty() => m,
+            _ => continue,
+        };
+        let Some(&ci) = slug_row.get(cat.slug()) else { continue };
         v.push(ci);
         if open.contains(&cat) {
             v.extend(members);
@@ -1080,16 +1090,18 @@ fn sort_rows(rows: &mut [usize], apps: &[(String, Vec<u16>)], first: usize, sort
         }))
         .map(|(k, _)| k)
         .collect();
-    let mut vals: Vec<usize> = pos.iter().map(|&k| rows[k]).collect();
-    vals.sort_by(|&a, &b| {
-        let na = apps[a].0.to_lowercase();
-        let nb = apps[b].0.to_lowercase();
-        match sort {
-            StartSort::Za => nb.cmp(&na),
-            StartSort::Usage => uses(&nb).cmp(&uses(&na)).then(na.cmp(&nb)),
-            StartSort::Az => na.cmp(&nb),
-        }
+    // the lowercased name and the use count are taken once: a comparator must not allocate per comparison
+    let mut keyed: Vec<(String, u32, usize)> = pos.iter().map(|&k| rows[k]).map(|i| {
+        let n = apps[i].0.to_lowercase();
+        let u = uses(&n);
+        (n, u, i)
+    }).collect();
+    keyed.sort_by(|a, b| match sort {
+        StartSort::Za => b.0.cmp(&a.0),
+        StartSort::Usage => b.1.cmp(&a.1).then(a.0.cmp(&b.0)),
+        StartSort::Az => a.0.cmp(&b.0),
     });
+    let vals: Vec<usize> = keyed.into_iter().map(|(_, _, i)| i).collect();
     for (k, v) in pos.into_iter().zip(vals) { rows[k] = v; }
 }
 
@@ -1172,14 +1184,15 @@ fn filtered() -> Vec<usize> {
             // Start-menu program folders (groups), pinned apps first so the pinned grid still maps f[0..pins]
             let open = OPEN_GROUP.lock().unwrap().clone();
             let mut rows = v;
+            let mut seen: std::collections::HashSet<usize> = rows.iter().copied().collect();
             for i in 0..paths.len() {
                 let Some(g) = paths[i].strip_prefix(GROUP) else { continue };
-                if rows.contains(&i) {
+                if !seen.insert(i) {
                     continue;
                 }
                 rows.push(i);
                 if g == open {
-                    let own: Vec<usize> = (0..paths.len()).filter(|&k| group_of(&paths[k]) == Some(g) && !rows.contains(&k)).collect();
+                    let own: Vec<usize> = (0..paths.len()).filter(|&k| group_of(&paths[k]) == Some(g) && seen.insert(k)).collect();
                     rows.extend(own);
                 }
             }
@@ -1746,7 +1759,7 @@ fn more(tile: u8) -> Option<Act> {
     }
 }
 
-fn rects(k: Kind) -> Vec<(RECT, Act)> {
+fn rects_with(k: Kind, f: &[usize]) -> Vec<(RECT, Act)> {
     let (w, h) = size(k);
     match k {
         Kind::Quick => {
@@ -1835,8 +1848,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             menu_rows().0.into_iter().enumerate().map(|(i, (t, b))| (r(6, t, w - 6, b), Act::Menu(i as u8))).collect()
         }
         Kind::Start => {
-            let f = filtered();
-            let StartLayout { pins, folders, rec_y, rec_rows, rec_show, list_y: ly, rows, .. } = start_layout(&f, w, h);
+            let StartLayout { pins, folders, rec_y, rec_rows, rec_show, list_y: ly, rows, .. } = start_layout(f, w, h);
             let m = crate::start_ui::metrics(&appearance_cfg());
             let maxs = f.len().saturating_sub(pins);
             let cur = SCROLL_A.get().clamp(0.0, maxs as f32);
@@ -1917,7 +1929,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 }
             }
             if QUERY.with_borrow(|q| q.is_empty()) && LETTER_GRID.get() {
-                let (letters, cols, cell, card) = letter_grid(w, h);
+                let (letters, cols, cell, card) = letter_grid(f, w, h);
                 v.push((r(0, 0, w, h), Act::LetterClose));
                 for (i, &c) in letters.iter().enumerate() {
                     v.push((letter_cell(card, i, cols, cell), Act::Letter(c)));
@@ -1937,6 +1949,13 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v
         }
     }
+}
+
+/// The rows of a flyout for the current state. The Start branch rebuilds the app list, so paint() uses rects_with() and
+/// hands it the list it already has; this wrapper is for the click/hit-test paths.
+fn rects(k: Kind) -> Vec<(RECT, Act)> {
+    let f = filtered();
+    rects_with(k, &f)
 }
 
 fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
@@ -3659,6 +3678,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
             fill(dc, inset(cr, fluent::HAIRLINE), bg_top, sc(fluent::CORNER - 1));
             let surf = mix(bg_top, pal().text, 0.06); // soft tile surface (pinned tiles, search field)
             let hov = fluent::hover(bg_top, pal().text); // Fluent subtle hover: white 6% (PecoFence subtle_hover)
+            let f = filtered();
+            let rs = rects_with(k, &f);
             let bg_at = |y: i32| {
                 let fr = ((y - cr.top) as f32 / (cr.bottom - cr.top).max(1) as f32).clamp(0.0, 1.0);
                 mix(bg_top, bg_bot, fr)
@@ -3689,7 +3710,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 text(dc, "Ctrl+Space", cap, pal().dim, DT_RIGHT | DT_VCENTER);
                 SelectObject(dc, f_txt);
             }
-            if let Some((gr, _)) = rects(k).into_iter().find(|(_, a)| *a == Act::ResizeGrip) {
+            if let Some(&(gr, _)) = rs.iter().find(|(_, a)| *a == Act::ResizeGrip) {
                 let c = mix(pal().dim, pal().bg, 0.35);
                 for j in 0..3 {
                     let d = sc(4 + j * 4);
@@ -3697,7 +3718,6 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     fill(dc, RECT { left: gr.right - d - sc(2), top: y, right: gr.right - sc(2), bottom: y + 1 }, c, 0);
                 }
             }
-            let f = filtered();
             let StartLayout { pins, slots, rec_y, rec_rows, rec_show, list_y: ly, rows, .. } = start_layout(&f, w, h);
             // smooth scrolling (PecoFence motion.rs, tightened): 1.2 ms/px, 30..90 ms, point-to-point; a further notch while gliding lands at once
             let now = now_ms();
@@ -3748,7 +3768,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         SelectObject(dc, f_txt);
                     }
 
-                    if let Some((mr, _)) = rects(k).into_iter().find(|(_, a)| *a == Act::RecMenu) {
+                    if let Some(&(mr, _)) = rs.iter().find(|(_, a)| *a == Act::RecMenu) {
                         SelectObject(dc, f_glyph);
                         text(dc, "\u{E712}", mr, if hot(Act::RecMenu) { pal().text } else { pal().dim }, DT_CENTER);
                         SelectObject(dc, f_txt);
@@ -3775,7 +3795,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
                 SelectObject(dc, f_txt);
                 if !CATS.get() && !FOLDERS_VIEW.get() {
-                    if let Some((sr, _)) = rects(k).into_iter().find(|(_, a)| *a == Act::SortMenu) {
+                    if let Some(&(sr, _)) = rs.iter().find(|(_, a)| *a == Act::SortMenu) {
                         SelectObject(dc, f_glyph);
                         text(dc, "\u{E8CB}", sr, if hot(Act::SortMenu) { pal().text } else { pal().dim }, DT_CENTER);
                         SelectObject(dc, f_txt);
@@ -3795,7 +3815,6 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用"), r(60, ly, w - 24, ly + 40), pal().dim, DT_LEFT);
                 }
             }
-            let rs = rects(k);
             let apps = APPS.lock().unwrap();
             // the per-category counts, once per paint: the rows and the unfolded apps must agree on what belongs where
             let cat_counts: HashMap<crate::categories::Cat, usize> = if in_cats {
@@ -4147,7 +4166,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 text(dc, &label, r(58, h - 52, shortcut_x(w) - 10, h - 12), pal().text, DT_LEFT | DT_VCENTER);
             }
             if QUERY.with_borrow(|q| q.is_empty()) && LETTER_GRID.get() {
-                let (letters, cols, cell, card_rect) = letter_grid(w, h);
+                let (letters, cols, cell, card_rect) = letter_grid(&f, w, h);
                 surface(dc, card_rect, card, sc(fluent::CORNER));
                 SelectObject(dc, f_txt);
                 for (i, &c) in letters.iter().enumerate() {
@@ -4765,6 +4784,35 @@ mod tests {
         assert_eq!(score("calculator", "xyz"), None);
         assert_eq!(score("calculator", ""), None);
         assert_eq!(score("v", "v"), Some(0)); // one-letter initials do not count, the prefix does
+    }
+
+    #[test]
+    fn grouped_keeps_only_apps_without_a_folder_row() {
+        let paths = vec![
+            r"C:\Users\me\Desktop\app.exe".to_string(),
+            format!("{}Accessories", super::GROUP),
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Notepad.lnk".to_string(),
+            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Tools\Thing.lnk".to_string(),
+            format!("{}Office", super::CAT_PREFIX),
+            format!("{}2+2", super::CALC_PREFIX),
+        ];
+        // 0 has no folder, 2 belongs to a folder that has a row, 3 belongs to a folder without a row; 1/4/5 are rows
+        assert_eq!(super::grouped(&paths, vec![], ""), vec![0, 3]);
+        assert_eq!(super::grouped(&paths, vec![0], ""), vec![0, 3], "a pinned app is not listed twice");
+    }
+
+    #[test]
+    fn sort_rows_orders_by_the_lowercased_name() {
+        let apps: Vec<(String, Vec<u16>)> = vec![
+            ("beta".to_string(), vec![]),
+            ("Alpha".to_string(), vec![]),
+            ("gamma".to_string(), vec![]),
+        ];
+        let mut rows = vec![0usize, 1, 2];
+        super::sort_rows(&mut rows, &apps, 0, super::StartSort::Za);
+        assert_eq!(rows, vec![2, 0, 1]);
+        super::sort_rows(&mut rows, &apps, 0, super::StartSort::Az);
+        assert_eq!(rows, vec![2, 0, 1], "Az returns early: the list is already alphabetical");
     }
 }
 

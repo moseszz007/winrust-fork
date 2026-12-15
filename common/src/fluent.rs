@@ -41,10 +41,10 @@ pub const NORMAL: u64 = 167;
 pub const SLOW: u64 = 250;
 /// Large entrances (WinUI Expander).
 pub const SLOWER: u64 = 333;
-/// WinUI ScrollPresenter: 5 ms per pixel, clamped to 50..1000 ms.
-pub const SCROLL_MS_PER_PX: f32 = 5.0;
-pub const SCROLL_MIN: u64 = 50;
-pub const SCROLL_MAX: u64 = 1000;
+/// List scroll: a short, responsive glide (row jumps in WinUI feel sluggish at 5 ms/px).
+pub const SCROLL_MS_PER_PX: f32 = 1.2;
+pub const SCROLL_MIN: u64 = 30;
+pub const SCROLL_MAX: u64 = 90;
 
 /// CSS cubic-bezier(x1,y1,x2,y2) at time `t` (0..1): bisects the curve parameter whose x is `t`
 /// (20 steps, ~0.0005 precision) and returns its y. PecoFence `bezier_easing`.
@@ -142,12 +142,12 @@ mod tests {
     }
 
     #[test]
-    fn scroll_follows_five_ms_per_pixel_within_the_clamp() {
+    fn scroll_is_fast_and_clamped() {
         assert_eq!(scroll_ms(0.0), SCROLL_MIN);
-        assert_eq!(scroll_ms(10.0), 50);
-        assert_eq!(scroll_ms(100.0), 500);
-        assert_eq!(scroll_ms(-100.0), 500);
-        assert_eq!(scroll_ms(100000.0), SCROLL_MAX);
+        assert_eq!(scroll_ms(10.0), 30);
+        assert_eq!(scroll_ms(40.0), 48);
+        assert_eq!(scroll_ms(-40.0), 48);
+        assert_eq!(scroll_ms(1000.0), SCROLL_MAX);
     }
 
     #[test]

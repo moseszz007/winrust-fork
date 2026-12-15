@@ -3065,8 +3065,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
     BUSY.set(false);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
     let old = SelectObject(dc, bmp);
-    // Fluent glass rim (PecoFence theme.rs): one device pixel, lit from the top — rim_top at 28% -> rim_bottom at 5%
-    fill_gradient(dc, cr, mix(pal().bg, pal().text, fluent::RIM_TOP), mix(pal().bg, pal().text, fluent::RIM_BOTTOM), sc(fluent::CORNER));
+    // Fluent glass rim (PecoFence theme.rs): one device pixel, lit from the top — 24% dark / 16% light at the top, 5% at the bottom
+    fill_gradient(dc, cr, mix(pal().bg, pal().text, if style().light() { 0.16 } else { 0.24 }), mix(pal().bg, pal().text, fluent::RIM_BOTTOM), sc(fluent::CORNER));
     fill(dc, inset(cr, fluent::HAIRLINE), pal().bg, sc(fluent::CORNER));
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
@@ -3653,13 +3653,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
         }
         Kind::Start => {
             let accent = crate::start_ui::accent(&appearance_cfg());
-            fill_gradient(dc, inset(cr, fluent::HAIRLINE), mix(pal().bg, pal().text, fluent::HOVER), mix(pal().bg, 0u32, 0.16), sc(fluent::CORNER - 1));
-            let bg_top = mix(pal().bg, pal().text, fluent::HOVER);
-            let bg_bot = mix(pal().bg, 0u32, 0.16);
-            // PecoFence glass sheen: rim_top at 16% fading out by mid-height (static, gives the plate depth)
-            let sheen_b = cr.top + ((cr.bottom - cr.top) as f32 * 0.52) as i32;
-            fade_v(dc, RECT { left: cr.left + 2, top: cr.top + 2, right: cr.right - 2, bottom: sheen_b }, rgb(255, 255, 255), (fluent::SHEEN * 255.0) as u32, 0);
-            let surf = mix(bg_top, pal().text, 0.055); // soft tile surface (pinned tiles, search field)
+            // calm Fluent plate: a very subtle vertical tint, no visible banding
+            let bg_top = mix(pal().bg, pal().text, 0.05);
+            let bg_bot = bg_top;
+            fill(dc, inset(cr, fluent::HAIRLINE), bg_top, sc(fluent::CORNER - 1));
+            let surf = mix(bg_top, pal().text, 0.06); // soft tile surface (pinned tiles, search field)
             let hov = fluent::hover(bg_top, pal().text); // Fluent subtle hover: white 6% (PecoFence subtle_hover)
             let bg_at = |y: i32| {
                 let fr = ((y - cr.top) as f32 / (cr.bottom - cr.top).max(1) as f32).clamp(0.0, 1.0);
@@ -3701,7 +3699,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             let f = filtered();
             let StartLayout { pins, slots, rec_y, rec_rows, rec_show, list_y: ly, rows, .. } = start_layout(&f, w, h);
-            // smooth scrolling (WinUI ScrollPresenter rule, PecoFence motion.rs): 5 ms per pixel, 50..1000 ms, point-to-point curve
+            // smooth scrolling (PecoFence motion.rs, tightened): 1.2 ms/px, 30..90 ms, point-to-point; a further notch while gliding lands at once
             let now = now_ms();
             let m = crate::start_ui::metrics(&appearance_cfg());
             let maxs = f.len().saturating_sub(pins);
@@ -3712,11 +3710,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let (mut from, mut to, mut t0, mut dur, last) = SCROLL_TW.get();
             let cur_a = SCROLL_A.get().clamp(0.0, maxs as f32);
             if to != target || (cur_a - last).abs() > 0.2 {
+                let chasing = to != target && now.saturating_sub(t0) < 90;
                 from = cur_a;
                 to = target;
                 t0 = now;
                 let dist_px = (to - from).abs() * m.list_row_h as f32 * SCALE.get();
-                dur = fluent::scroll_ms(dist_px);
+                dur = if chasing { 0 } else { fluent::scroll_ms(dist_px) };
             }
             let cur = if dur == 0 || (to - from).abs() < 0.001 {
                 target
@@ -3760,19 +3759,19 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 // the view switch: A–Z list, categories, folders
                 let pills = view_pills(w, ly);
                 let ty = (pills[0].top + pills[0].bottom) / 2;
-                let track = mix(bg_at(ty), 0u32, 0.22);
+                let track = mix(bg_at(ty), 0u32, 0.18);
                 fill(dc, r(pills[0].left - 3, pills[0].top - 3, pills[2].right + 3, pills[2].bottom + 3), track, sc(11));
                 let labels = [t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z"), t!("Категории", "Categories", ja: "カテゴリ", pt: "Categorias", zh: "分类"), t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹")];
                 for (i, rr) in pills.into_iter().enumerate() {
                     let active = match i { 0 => !CATS.get() && !FOLDERS_VIEW.get(), 1 => CATS.get(), _ => FOLDERS_VIEW.get() };
                     if active {
-                        fill(dc, rr, mix(track, accent, 0.32), sc(9));
-                        fill(dc, RECT { left: rr.left + sc(8), top: rr.top + 1, right: rr.right - sc(8), bottom: rr.top + 2 }, mix(track, pal().text, 0.28), 0);
+                        fill(dc, rr, mix(track, accent, 0.24), sc(9));
+                        fill(dc, RECT { left: rr.left + sc(8), top: rr.top + 1, right: rr.right - sc(8), bottom: rr.top + 2 }, mix(track, pal().text, 0.18), 0);
                     } else {
-                        g(Act::StartView(i as u8), rr, track, mix(track, accent, 0.20), sc(9));
+                        g(Act::StartView(i as u8), rr, track, mix(track, accent, 0.16), sc(9));
                     }
                     SelectObject(dc, f_small);
-                    text(dc, labels[i], rr, if active { pal().text } else { mix(pal().dim, pal().text, 0.25) }, DT_CENTER);
+                    text(dc, labels[i], rr, if active { pal().text } else { mix(pal().dim, pal().text, 0.18) }, DT_CENTER);
                 }
                 SelectObject(dc, f_txt);
                 if !CATS.get() && !FOLDERS_VIEW.get() {
@@ -3935,7 +3934,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             // an alphabetical rail: the letter once, a hairline above each new letter
                             let new_letter = letter(i) != if i > pins { letter(i - 1) } else { None };
                             if new_letter {
-                                fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(bg_at(rc.top), pal().text, 0.15), 0);
+                                fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(bg_at(rc.top), pal().text, 0.10), 0);
                                 if let Some(c) = letter(i) {
                                     let chip = RECT { left: rc.left + sc(10), top: rc.top + sc(3), right: rc.left + sc(34), bottom: rc.top + sc(23) };
                                     fill(dc, chip, mix(bg_at(rc.top), accent, 0.16), sc(6));
@@ -3945,7 +3944,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                                 }
                             }
                         } else if folder.is_some() {
-                            fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(bg_at(rc.top), pal().text, 0.14), 0);
+                            fill(dc, RECT { left: sc(20), top: rc.top, right: sc(w - 20), bottom: rc.top + 1 }, mix(bg_at(rc.top), pal().text, 0.10), 0);
                         }
                         let (ix, tx) = if in_cats {
                             (rc.left + sc(30), rc.left + sc(62))

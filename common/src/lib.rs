@@ -13,6 +13,7 @@ use std::{
 pub mod desktop;
 pub mod eco;
 pub mod fg;
+pub mod fluent;
 pub mod journal;
 pub mod launch;
 pub mod mem;

@@ -71,4 +71,11 @@ mod tests {
     fn existing_rust_explorer_is_selected_for_gui_updates() {
         assert!(selected_by_default(RUST_EXPLORER, true));
     }
+
+    #[test]
+    fn pecofence_is_installed_only_on_request() {
+        assert!(!selected_by_default("pecofence", false));
+        assert!(selected_by_default("pecofence", true), "an installed one is not removed");
+        assert!(!express_pick("pecofence", true, false), "a third-party desktop app is never in Express");
+    }
 }

@@ -3216,6 +3216,21 @@ unsafe fn plate(dc: HDC, cr: RECT, bg: u32, ink: u32, rad: i32) {
     fill(dc, inset(cr, fluent::HAIRLINE), bg, rad - 1);
 }
 
+/// The Fluent focus visual: a ring FOCUS_OUTER wide in the ink colour, and a FOCUS_INNER ring of the plate inside it, so
+/// the caret reads on a light photo as well as on a dark palette (PecoFence theme.rs draws it the same way).
+unsafe fn focus_ring(dc: HDC, rc: RECT, outer: u32, inner: u32) {
+    let (i, o) = (fluent::FOCUS_INNER, fluent::FOCUS_OUTER);
+    fill(dc, RECT { left: rc.left + i, top: rc.top + i, right: rc.right - i, bottom: rc.top + i + o }, outer, 0);
+    fill(dc, RECT { left: rc.left + i, top: rc.bottom - i - o, right: rc.right - i, bottom: rc.bottom - i }, outer, 0);
+    fill(dc, RECT { left: rc.left + i, top: rc.top + i, right: rc.left + i + o, bottom: rc.bottom - i }, outer, 0);
+    fill(dc, RECT { left: rc.right - i - o, top: rc.top + i, right: rc.right - i, bottom: rc.bottom - i }, outer, 0);
+    let (a, b) = (i + o, i + o + i);
+    fill(dc, RECT { left: rc.left + a, top: rc.top + a, right: rc.right - a, bottom: rc.top + b }, inner, 0);
+    fill(dc, RECT { left: rc.left + a, top: rc.bottom - b, right: rc.right - a, bottom: rc.bottom - a }, inner, 0);
+    fill(dc, RECT { left: rc.left + a, top: rc.top + a, right: rc.left + b, bottom: rc.bottom - a }, inner, 0);
+    fill(dc, RECT { left: rc.right - b, top: rc.top + a, right: rc.right - a, bottom: rc.bottom - a }, inner, 0);
+}
+
 unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
     SetTextColor(dc, c);
     let w = wide(s);

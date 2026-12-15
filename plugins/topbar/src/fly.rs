@@ -399,6 +399,7 @@ thread_local! {
     static MIX_DRAG: Cell<Option<(u32, RECT)>> = const { Cell::new(None) };
     static MIX_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new());
     static KNAV: Cell<bool> = const { Cell::new(false) }; // the selection was moved by the keyboard: draw the focus ring
+    static WSEL: Cell<usize> = const { Cell::new(usize::MAX) }; // the Wi-Fi row picked by the keyboard
     static CATS: Cell<bool> = const { Cell::new(false) }; // Start lists categories instead of the A–Z list
     static FOLDERS_VIEW: Cell<bool> = const { Cell::new(false) }; // Start lists the pinned folders instead of apps
     static START_H: Cell<i32> = const { Cell::new(720) }; // Start's height for this screen, set when it opens
@@ -2346,6 +2347,9 @@ pub fn toggle(k: Kind) {
         FLY.set(Some(k));
         ShowWindow(hw, SW_SHOW);
         force_fg(hw);
+        if k == Kind::Wifi {
+            WSEL.set(usize::MAX);
+        }
         SetTimer(hw, 1, 1000, None);
         SetTimer(hw, 3, 15, None);
     }
@@ -3520,7 +3524,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             fill(dc, RECT { left: rc.left + sc(48), top: rc.bottom - 1, right: rc.right - sc(14), bottom: rc.bottom }, mix(card, pal().text, 0.08), 0);
                         }
                         let open = hot(Act::Net(i)) || (n.connected && hot(Act::NetOff));
-                        g(Act::Net(i), RECT { left: rc.left + sc(4), top: rc.top + sc(4), right: rc.right - sc(4), bottom: rc.bottom - sc(4) }, card, fluent::hover(card, pal().text), sc(fluent::CORNER));
+                        let hit = RECT { left: rc.left + sc(4), top: rc.top + sc(4), right: rc.right - sc(4), bottom: rc.bottom - sc(4) };
+                        g(Act::Net(i), hit, card, fluent::hover(card, pal().text), sc(fluent::CORNER));
+                        if KNAV.get() && WSEL.get() == i {
+                            focus_ring(dc, hit, pal().text, if style().light() { rgb(255, 255, 255) } else { mix(pal().bg, 0u32, 0.7) });
+                        }
                         // signal arcs; while joining they sweep up one after another
                         let lit = if busy { BUSY.set(true); (now / 230 % 4) as i32 } else { arcs_lit(n.q) };
                         let online = !matches!(state, Link::NoInternet(_));
@@ -3886,16 +3894,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         }
                         if row_sel && KNAV.get() {
                             // Fluent focus visual (PecoFence theme.rs): 2 px outer ring + 1 px inner ring
-                            let outer = pal().text;
-                            let inner = if style().light() { rgb(255, 255, 255) } else { mix(pal().bg, 0u32, 0.7) };
-                            fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.top + 3 }, outer, 0);
-                            fill(dc, RECT { left: rc.left + 1, top: rc.bottom - 3, right: rc.right - 1, bottom: rc.bottom - 1 }, outer, 0);
-                            fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.left + 3, bottom: rc.bottom - 1 }, outer, 0);
-                            fill(dc, RECT { left: rc.right - 3, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 }, outer, 0);
-                            fill(dc, RECT { left: rc.left + 3, top: rc.top + 3, right: rc.right - 3, bottom: rc.top + 4 }, inner, 0);
-                            fill(dc, RECT { left: rc.left + 3, top: rc.bottom - 4, right: rc.right - 3, bottom: rc.bottom - 3 }, inner, 0);
-                            fill(dc, RECT { left: rc.left + 3, top: rc.top + 3, right: rc.left + 4, bottom: rc.bottom - 3 }, inner, 0);
-                            fill(dc, RECT { left: rc.right - 4, top: rc.top + 3, right: rc.right - 3, bottom: rc.bottom - 3 }, inner, 0);
+                            focus_ring(dc, *rc, pal().text, if style().light() { rgb(255, 255, 255) } else { mix(pal().bg, 0u32, 0.7) });
                         }
                         let ic = icon_of_path(&app.1);
                         if i < pins {
@@ -4364,6 +4363,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             if KNAV.get() {
                 KNAV.set(false);
+                if k == Kind::Wifi {
+                    WSEL.set(usize::MAX);
+                }
             }
             if let Some((t, down, _)) = TILE_GRAB.get() {
                 TILE_GRAB.set(Some((t, down, (x, y))));
@@ -4510,6 +4512,32 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             if launch_admin(SEL.get()) {
                 close();
             }
+        }
+        WM_KEYDOWN if k == Kind::Wifi && (wp == VK_DOWN as usize || wp == VK_UP as usize) => {
+            // the arrows walk the network list, Enter joins or leaves the highlighted one
+            let n = NETS.with_borrow(|v| v.len());
+            if n > 0 {
+                let cur = WSEL.get();
+                let s = if wp == VK_DOWN as usize {
+                    if cur == usize::MAX { 0 } else { (cur + 1).min(n - 1) }
+                } else if cur == usize::MAX {
+                    n - 1
+                } else {
+                    cur.saturating_sub(1)
+                };
+                WSEL.set(s);
+                KNAV.set(true);
+                InvalidateRect(hw, null(), 0);
+            }
+        }
+        WM_KEYDOWN if k == Kind::Wifi && wp == VK_RETURN as usize => {
+            let Some(i) = (WSEL.get() != usize::MAX).then_some(WSEL.get()) else { return 0 };
+            if NETS.with_borrow(|v| v.get(i).is_some_and(|n| n.connected)) {
+                run_act(Act::NetOff, r(0, 0, 0, 0), 0);
+            } else if let Some((rc, a)) = rects(k).into_iter().find(|(_, x)| *x == Act::Net(i)) {
+                run_act(a, rc, 0);
+            }
+            InvalidateRect(hw, null(), 0);
         }
         WM_KEYDOWN if k == Kind::Start && (wp == VK_DOWN as usize || wp == VK_UP as usize) => {
             // arrows move the row Enter opens; letter headers are skipped; the list scrolls to keep it in view

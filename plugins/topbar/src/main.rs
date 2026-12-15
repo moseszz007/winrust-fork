@@ -81,6 +81,9 @@ use windows_sys::Win32::{
 fn rr(v: i32) -> i32 {
     if style().square() { 0 } else { sc(v) }
 }
+fn inset(rc: RECT, d: i32) -> RECT {
+    RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
+}
 /// The bar sits at the top of the screen (by position setting or tiling theme).
 fn at_top() -> bool {
     !vert() && (i18n::style::side() == i18n::style::Side::Top || style() == Style::Tiling)
@@ -3203,6 +3206,14 @@ unsafe fn fade_v(dc: HDC, r: RECT, c: u32, a_top: u32, a_bottom: u32) {
     GdipFillRectangleI(g, br as *mut GpBrush, r.left, r.top, w, h);
     GdipDeleteBrush(br as *mut GpBrush);
     GdipDeleteGraphics(g);
+}
+
+/// The glass plate behind a flyout: a one device-pixel rim lit from the top, and the plate itself inside it. PecoFence
+/// draws the rim darker than the plate in the light theme, so the ratio depends on the palette.
+unsafe fn plate(dc: HDC, cr: RECT, bg: u32, ink: u32, rad: i32) {
+    let rim = if style().light() { fluent::RIM_TOP_LIGHT } else { fluent::RIM_TOP };
+    fill_gradient(dc, cr, mix(bg, ink, rim), mix(bg, ink, fluent::RIM_BOTTOM), rad);
+    fill(dc, inset(cr, fluent::HAIRLINE), bg, rad - 1);
 }
 
 unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {

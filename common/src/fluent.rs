@@ -19,8 +19,9 @@ pub const FOCUS_OUTER: i32 = 2;
 pub const FOCUS_INNER: i32 = 1;
 
 // ---------- surface ratios (how far to mix toward the ink) ----------
-/// Glass rim lit from the top: `rim_top` 28% at the top edge, `rim_bottom` 5% at the bottom.
-pub const RIM_TOP: f32 = 0.28;
+/// Glass rim lit from the top. PecoFence uses 0.28; the bar ships 0.24, which is what reads as a lit edge on our
+/// darkest palettes without looking like a sticker. The light theme uses RIM_TOP_LIGHT.
+pub const RIM_TOP: f32 = 0.24;
 pub const RIM_BOTTOM: f32 = 0.05;
 
 /// The rim of a glass plate in the light theme: Windows 11 draws it darker than the plate, not lighter.

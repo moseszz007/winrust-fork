@@ -2940,10 +2940,6 @@ unsafe fn surface(dc: HDC, rc: RECT, base: u32, rad: i32) {
     fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 }, base, rad - 2);
 }
 
-fn inset(rc: RECT, d: i32) -> RECT {
-    RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
-}
-
 /// Link speed in words: Mbit/s below a gigabit, Gbit/s above.
 fn speed_text(mbps: u64) -> String {
     if mbps >= 1000 {
@@ -3089,8 +3085,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
     let old = SelectObject(dc, bmp);
     // Fluent glass rim (PecoFence theme.rs): one device pixel, lit from the top — 24% dark / 16% light at the top, 5% at the bottom
-    fill_gradient(dc, cr, mix(pal().bg, pal().text, if style().light() { 0.16 } else { 0.24 }), mix(pal().bg, pal().text, fluent::RIM_BOTTOM), sc(fluent::CORNER));
-    fill(dc, inset(cr, fluent::HAIRLINE), pal().bg, sc(fluent::CORNER));
+    // Start lifts its own plate a touch above the palette background, the other flyouts sit on the palette colour
+    let plate_bg = if k == Kind::Start { fluent::surface(pal().bg, pal().text) } else { pal().bg };
+    plate(dc, cr, plate_bg, pal().text, sc(fluent::CORNER));
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let gface = wide(winrust_common::style::icon_face());
@@ -3127,7 +3124,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let dev = crate::audio::current_name();
             surface(dc, r(8, 52, w - 8, 116), card, sc(fluent::CORNER));
             SelectObject(dc, f_glyph);
-            text(dc, if mm || mv == 0 { "\u{E74F}" } else { "\u{E767}" }, r(16, 56, 60, 112), if mm { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+            text(dc, if mm || mv == 0 { "\u{E74F}" } else { "\u{E767}" }, r(16, 56, 60, 112), if mm { BAD } else { mix(pal().dim, pal().text, fluent::ICON_DIM) }, DT_CENTER);
             SelectObject(dc, f_txt);
             let label = if dev.is_empty() { t!("Динамики", "Speakers", ja: "スピーカー", pt: "Alto-falantes", zh: "扬声器").to_string() } else { dev };
             text(dc, &label, r(64, 56, w - 90, 80), pal().text, DT_LEFT | DT_END_ELLIPSIS);
@@ -3161,7 +3158,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
                 if let Some((rc, _)) = rs.iter().find(|(_, a)| *a == Act::MixerMute(idx)) {
                     SelectObject(dc, f_glyph);
-                    text(dc, if s.muted { "\u{E74F}" } else { "\u{E767}" }, *rc, if s.muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+                    text(dc, if s.muted { "\u{E74F}" } else { "\u{E767}" }, *rc, if s.muted { BAD } else { mix(pal().dim, pal().text, fluent::ICON_DIM) }, DT_CENTER);
                 }
             }
         }
@@ -3242,20 +3239,20 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let b = BRIGHT.load(Relaxed);
             if b >= 0 {
                 SelectObject(dc, f_glyph);
-                text(dc, "\u{E706}", r(24, y, 60, y + 40), mix(pal().dim, pal().text, 0.5), DT_CENTER);
+                text(dc, "\u{E706}", r(24, y, 60, y + 40), mix(pal().dim, pal().text, fluent::ICON_DIM), DT_CENTER);
                 track(dc, rs.iter().find(|(_, a)| *a == Act::BrightSlide).unwrap().0, b as f32 / 100.0);
                 y += 44;
             }
             g(Act::Mute, r(24, y + 2, 60, y + 38), card, fluent::hover(card, pal().text), sc(36));
             SelectObject(dc, f_glyph);
-            text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+            text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, fluent::ICON_DIM) }, DT_CENTER);
             track(dc, rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
             // the output device: the current one, a click opens the list
             let dy = SL_TOP + 44 * n + 6;
             surface(dc, r(16, dy, w - 16, dy + 40), card, sc(fluent::CORNER));
             g(Act::AudioDev, r(16, dy, w - 16, dy + 40), card, fluent::hover(card, pal().text), sc(fluent::CORNER));
             SelectObject(dc, f_glyph);
-            text(dc, "\u{E7F5}", r(28, dy, 60, dy + 40), mix(pal().dim, pal().text, 0.5), DT_CENTER);
+            text(dc, "\u{E7F5}", r(28, dy, 60, dy + 40), mix(pal().dim, pal().text, fluent::ICON_DIM), DT_CENTER);
             SelectObject(dc, f_small);
             let dev = crate::audio::current_name();
             let dev = if dev.is_empty() { t!("Вывод звука", "Sound output", ja: "音の出力", pt: "Saída de som", zh: "声音输出") } else { dev.as_str() };
@@ -3571,7 +3568,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         if n.connected {
                             if open {
                                 if let Some(&(ob, _)) = rs.iter().find(|(_, a)| *a == Act::NetOff) {
-                                    g(Act::NetOff, ob, card, mix(card, BAD, 0.14), ob.bottom - ob.top);
+                                    g(Act::NetOff, ob, card, mix(card, BAD, fluent::DANGER_SOFT), ob.bottom - ob.top);
                                     SelectObject(dc, f_semi);
                                     text(dc, t!("Отключиться", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接"), ob, if hot(Act::NetOff) { BAD } else { pal().dim }, DT_CENTER);
                                 }
@@ -3652,7 +3649,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         fill(dc, RECT { left: rc.left + sc(6), top: rc.top - sc(5), right: rc.right - sc(6), bottom: rc.top - sc(5) + 1 }, pal().line, 0);
                     }
                     let col = if it.danger { BAD } else { pal().text };
-                    g(*a, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, sc(fluent::CORNER));
+                    g(*a, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, fluent::DANGER_HOVER) } else { pal().hover }, sc(fluent::CORNER));
                     // plain text rows: a window's own icon is the only picture; the current choice gets an accent dot
                     let mut lx = rc.left + sc(14);
                     if !it.icon.is_null() {
@@ -3667,7 +3664,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     }
                     SelectObject(dc, f_small);
                     if !it.hint.is_empty() {
-                        text(dc, &it.hint, RECT { left: lx, right: rx, ..*rc }, mix(pal().dim, pal().bg, 0.25), DT_RIGHT);
+                        text(dc, &it.hint, RECT { left: lx, right: rx, ..*rc }, mix(pal().dim, pal().bg, fluent::HINT), DT_RIGHT);
                     }
                     SelectObject(dc, f_txt);
                     text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..*rc }, if it.on { pal().accent } else { col }, DT_LEFT);
@@ -3677,9 +3674,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
         Kind::Start => {
             let accent = crate::start_ui::accent(&appearance_cfg());
             // calm Fluent plate: a very subtle vertical tint, no visible banding
-            let bg_top = mix(pal().bg, pal().text, 0.05);
+            let bg_top = plate_bg;
             let bg_bot = bg_top;
-            fill(dc, inset(cr, fluent::HAIRLINE), bg_top, sc(fluent::CORNER - 1));
             let surf = mix(bg_top, pal().text, 0.06); // soft tile surface (pinned tiles, search field)
             let hov = fluent::hover(bg_top, pal().text); // Fluent subtle hover: white 6% (PecoFence subtle_hover)
             let f = filtered();
@@ -3783,7 +3779,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 // the view switch: A–Z list, categories, folders
                 let pills = view_pills(w, ly);
                 let ty = (pills[0].top + pills[0].bottom) / 2;
-                let track = mix(bg_at(ty), 0u32, 0.18);
+                let track = fluent::track(bg_at(ty), 0u32);
                 fill(dc, r(pills[0].left - 3, pills[0].top - 3, pills[2].right + 3, pills[2].bottom + 3), track, sc(11));
                 let labels = [t!("А–Я", "A–Z", ja: "A–Z", pt: "A–Z", zh: "A–Z"), t!("Категории", "Categories", ja: "カテゴリ", pt: "Categorias", zh: "分类"), t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹")];
                 for (i, rr) in pills.into_iter().enumerate() {

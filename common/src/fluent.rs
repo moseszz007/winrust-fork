@@ -22,6 +22,22 @@ pub const FOCUS_INNER: i32 = 1;
 /// Glass rim lit from the top: `rim_top` 28% at the top edge, `rim_bottom` 5% at the bottom.
 pub const RIM_TOP: f32 = 0.28;
 pub const RIM_BOTTOM: f32 = 0.05;
+
+/// The rim of a glass plate in the light theme: Windows 11 draws it darker than the plate, not lighter.
+pub const RIM_TOP_LIGHT: f32 = 0.16;
+/// Card/tile surface over the plate colour.
+pub const SURFACE: f32 = 0.06;
+/// A groove/track cut into the surface (sliders, the view switch).
+pub const TRACK: f32 = 0.18;
+/// Icons and glyphs that are not the focus of the row.
+pub const ICON_DIM: f32 = 0.50;
+/// A destructive action, quietly (hover on "disconnect", "delete").
+pub const DANGER_SOFT: f32 = 0.14;
+/// A destructive action under the pointer.
+pub const DANGER_HOVER: f32 = 0.22;
+/// The hint column of a menu row.
+pub const HINT: f32 = 0.25;
+
 /// Static sheen over the plate: white 16% at the top, gone by mid-height.
 pub const SHEEN: f32 = 0.16;
 /// Subtle hover (PecoFence `subtle_hover`, white 5.9% on dark).
@@ -31,6 +47,9 @@ pub const PRESSED: f32 = 0.04;
 /// Selected row: accent 20% fill, accent 40% stroke.
 pub const SELECTION: f32 = 0.20;
 pub const SELECTION_STROKE: f32 = 0.40;
+
+/// The plate colour of a tile that is switched on: the accent, kept far from the text.
+pub const ON_TINT: f32 = 0.12;
 
 // ---------- motion (ms, WinUI durations) ----------
 /// Hover fades, tooltips.
@@ -108,6 +127,15 @@ pub fn selection_stroke(base: u32, accent: u32) -> u32 {
     mix(base, accent, SELECTION_STROKE)
 }
 
+/// A tile/plate surface: `base` lifted toward the ink by the surface ratio.
+pub fn surface(base: u32, ink: u32) -> u32 {
+    mix(base, ink, SURFACE)
+}
+/// A groove cut into `base`: darkened toward `sink` (black in the dark theme, the plate in the light one).
+pub fn track(base: u32, sink: u32) -> u32 {
+    mix(base, sink, TRACK)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +186,18 @@ mod tests {
         let sel = selection(base, accent);
         assert!(sel > base && sel < accent);
         assert!(selection_stroke(base, accent) > sel);
+    }
+
+    #[test]
+    fn surfaces_and_tracks_stay_between_their_ends() {
+        let (base, ink, accent) = (rgb(32, 32, 32), rgb(255, 255, 255), rgb(96, 205, 255));
+        let s = surface(base, ink);
+        assert!(s > base && s < ink, "a surface is lighter than the plate");
+        let tr = track(base, rgb(0, 0, 0));
+        assert!(tr < base, "a groove is darker than the plate");
+        assert!(mix(accent, base, ON_TINT) < accent, "an off tile does not shine");
+        let rtl = RIM_TOP_LIGHT;
+        let rt = RIM_TOP;
+        assert!(rtl < rt, "the light rim is softer than the dark one");
     }
 }

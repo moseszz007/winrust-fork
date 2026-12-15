@@ -3904,19 +3904,23 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         }
                         let ic = icon_of_path(&app.1);
                         if i < pins {
-                            // pinned app: just the icon with a small centred label under it, like Windows 11's Start
-                            let sz = sc(36);
-                            let ix = rc.left + (rc.right - rc.left - sz) / 2;
-                            let ic = start_icon(&app.1, sz);
-                            if !ic.is_null() {
-                                DrawIconEx(dc, ix, rc.top + sc(8), ic, sz, sz, 0, null_mut(), DI_NORMAL);
+                            // Windows 11 puts the icon on a small plate: it gives the grid rhythm without drawing a box
+                            let (pl, pt) = (sc(46), sc(46));
+                            let (px, py) = (rc.left + (rc.right - rc.left - pl) / 2, rc.top + sc(3));
+                            fill(dc, RECT { left: px, top: py, right: px + pl, bottom: py + pt }, surf, sc(fluent::CORNER_SMALL + 2));
+                            fill(dc, RECT { left: px, top: py, right: px + pl, bottom: py + fluent::HAIRLINE }, mix(surf, pal().text, 0.10), sc(fluent::CORNER_SMALL + 2));
+                            let sz = sc(28);
+                            let (ix, iy) = (px + (pl - sz) / 2, py + (pt - sz) / 2);
+                            let pic = start_icon(&app.1, sz);
+                            if !pic.is_null() {
+                                DrawIconEx(dc, ix, iy, pic, sz, sz, 0, null_mut(), DI_NORMAL);
                             } else {
                                 SelectObject(dc, f_glyph);
-                                text(dc, "\u{E7C3}", RECT { left: ix, top: rc.top + sc(8), right: ix + sz, bottom: rc.top + sc(8) + sz }, pal().dim, DT_CENTER);
+                                text(dc, "\u{E7C3}", RECT { left: ix, top: iy, right: ix + sz, bottom: iy + sz }, pal().dim, DT_CENTER);
                             }
-                            SelectObject(dc, f_small);
-                            text_wrap(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(46), right: rc.right - sc(2), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
-                            SelectObject(dc, f_txt);
+                            SelectObject(dc, f_label);
+                            text(dc, &app.0, RECT { left: rc.left + sc(4), top: py + pt + sc(3), right: rc.right - sc(4), bottom: rc.bottom }, pal().text, DT_CENTER);
+                            SelectObject(dc, f_semi);
                             break 'row;
                         }
                         let path = wstr(&app.1);

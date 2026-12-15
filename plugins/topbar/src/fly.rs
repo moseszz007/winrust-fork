@@ -184,8 +184,8 @@ unsafe fn start_icon(path: &Vec<u16>, px: i32) -> HICON {
     })
 }
 
-/// Columns of the pinned grid: Windows 11's six in a 640 px panel.
-const START_COLS: i32 = 6;
+/// Columns of the pinned grid: eight icons a row, like Windows 11's Start.
+const START_COLS: i32 = 8;
 
 /// Where everything in Start sits this frame.
 struct StartLayout {
@@ -3845,10 +3845,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         });
                         let sel = i == SEL.get();
                         let row_sel = sel && i >= pins; // the pinned grid is not "selected" the way a list row is
-                        let row_bg = if i < pins { surf } else { bg_at((rc.top + rc.bottom) / 2) };
-                        if i < pins {
-                            fill(dc, *rc, row_bg, sc(10));
-                        }
+                        let row_bg = bg_at((rc.top + rc.bottom) / 2);
                         if pulse > 0.0 || row_sel {
                             BUSY.set(BUSY.get() || pulse > 0.0);
                             fill(dc, *rc, mix(if row_sel { mix(pal().bg, pal().accent, 0.16) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
@@ -3869,19 +3866,19 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         }
                         let ic = icon_of_path(&app.1);
                         if i < pins {
-                            // pinned app: a tile in the grid, icon over a centred label
-                            let sz = sc(32);
+                            // pinned app: just the icon with a small centred label under it, like Windows 11's Start
+                            let sz = sc(36);
                             let ix = rc.left + (rc.right - rc.left - sz) / 2;
                             let ic = start_icon(&app.1, sz);
                             if !ic.is_null() {
-                                DrawIconEx(dc, ix, rc.top + sc(10), ic, sz, sz, 0, null_mut(), DI_NORMAL);
+                                DrawIconEx(dc, ix, rc.top + sc(8), ic, sz, sz, 0, null_mut(), DI_NORMAL);
                             } else {
                                 SelectObject(dc, f_glyph);
-                                text(dc, "\u{E7C3}", RECT { left: ix, top: rc.top + sc(10), right: ix + sz, bottom: rc.top + sc(10) + sz }, pal().dim, DT_CENTER);
-                                SelectObject(dc, f_txt);
+                                text(dc, "\u{E7C3}", RECT { left: ix, top: rc.top + sc(8), right: ix + sz, bottom: rc.top + sc(8) + sz }, pal().dim, DT_CENTER);
                             }
+                            SelectObject(dc, f_small);
+                            text_wrap(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(46), right: rc.right - sc(2), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
                             SelectObject(dc, f_txt);
-                            text_wrap(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(46), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
                             break 'row;
                         }
                         let path = wstr(&app.1);
@@ -4017,8 +4014,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             }
                         }
                         let label = if name.is_empty() { t!("Папка", "Folder", ja: "フォルダー", pt: "Pasta", zh: "文件夹").to_string() } else { name };
+                        SelectObject(dc, f_small);
+                        text_wrap(dc, &label, RECT { left: rc.left + sc(2), top: rc.top + sc(46), right: rc.right - sc(2), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
                         SelectObject(dc, f_txt);
-                        text_wrap(dc, &label, RECT { left: rc.left + sc(4), top: rc.top + sc(46), right: rc.right - sc(4), bottom: rc.bottom - sc(2) }, pal().text, DT_CENTER);
                         if n > 4 {
                             let extra = format!("+{}", n - 4);
                             let badge = RECT { left: rc.right - sc(30), top: rc.top + sc(4), right: rc.right - sc(6), bottom: rc.top + sc(20) };
